@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.1] - 2026-12-10
+
+### Changed
+
+- Tracked prebuilt `dist/` artifacts in Git so OpenCode can load the plugin directly via `"plugins": ["github:askula3/opencode-antigravity-auth"]` without any manual build step on target machines.
+- Updated the `build` script to clean `dist/` before compiling for deterministic output.
+
 ## [2.2.0] - 2026-12-10
 
 ### Added

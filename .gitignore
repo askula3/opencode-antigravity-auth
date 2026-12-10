@@ -3,7 +3,7 @@ node_modules
 
 # output
 out
-dist
+# dist/ is committed so OpenCode can load the plugin directly via github:<owner>/<repo>
 *.tgz
 
 # code coverage
