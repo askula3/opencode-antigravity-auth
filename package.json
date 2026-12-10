@@ -1,6 +1,6 @@
 {
     "name": "opencode-antigravity-auth",
-    "version": "2.1.2",
+    "version": "2.2.0",
     "description": "Google Antigravity OAuth for OpenCode, with account rotation, live models, and quota management",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
@@ -8,6 +8,10 @@
         ".": {
             "types": "./dist/index.d.ts",
             "import": "./dist/index.js"
+        },
+        "./server": {
+            "types": "./dist/src/v2.d.ts",
+            "import": "./dist/src/v2.js"
         },
         "./package.json": "./package.json",
         "./tui": {
@@ -70,8 +74,8 @@
     },
     "dependencies": {
         "@ai-sdk/google": "^3.0.137",
-        "@opencode/client": "2.1.2",
-        "@opencode/plugin": "2.1.2",
+        "@opencode/client": "^2.4.6",
+        "@opencode/plugin": "^2.4.6",
         "@opencode-ai/plugin": "^0.15.30",
         "@openauthjs/openauth": "^0.4.3",
         "proper-lockfile": "^4.1.2",

@@ -26,6 +26,7 @@ export {
   MODEL_ALIASES,
   THINKING_TIER_BUDGETS,
   GEMINI_3_THINKING_LEVELS,
+  GEMINI_THINKING_LEVELS,
 } from "./model-resolver";
 export type { VariantConfig } from "./model-resolver";
 
@@ -47,6 +48,7 @@ export type { ClaudeTransformOptions, ClaudeTransformResult } from "./claude";
 // Gemini transforms
 export {
   isGeminiModel,
+  isGeminiThinkingLevelModel,
   isGemini3Model,
   isGemini25Model,
   isImageGenerationModel,

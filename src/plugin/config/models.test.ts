@@ -20,6 +20,9 @@ describe("OPENCODE_MODEL_DEFINITIONS", () => {
       "antigravity-gemini-3-flash",
       "antigravity-gemini-3-pro",
       "antigravity-gemini-3.1-pro",
+      "antigravity-gemini-4-carbon",
+      "antigravity-gemini-4-hydrogen",
+      "antigravity-gemini-4-neon",
       "gemini-2.5-flash",
       "gemini-2.5-pro",
       "gemini-3-flash-preview",
@@ -45,6 +48,30 @@ describe("OPENCODE_MODEL_DEFINITIONS", () => {
       low: { thinkingLevel: "low" },
       medium: { thinkingLevel: "medium" },
       high: { thinkingLevel: "high" },
+    });
+  });
+
+  it("defines Gemini 4 variants including xhigh for Antigravity models", () => {
+    expect(getModel("antigravity-gemini-4-hydrogen").variants).toEqual({
+      minimal: { thinkingLevel: "minimal" },
+      low: { thinkingLevel: "low" },
+      medium: { thinkingLevel: "medium" },
+      high: { thinkingLevel: "high" },
+      xhigh: { thinkingLevel: "xhigh" },
+    });
+
+    expect(getModel("antigravity-gemini-4-neon").variants).toEqual({
+      low: { thinkingLevel: "low" },
+      medium: { thinkingLevel: "medium" },
+      high: { thinkingLevel: "high" },
+      xhigh: { thinkingLevel: "xhigh" },
+    });
+
+    expect(getModel("antigravity-gemini-4-carbon").variants).toEqual({
+      low: { thinkingLevel: "low" },
+      medium: { thinkingLevel: "medium" },
+      high: { thinkingLevel: "high" },
+      xhigh: { thinkingLevel: "xhigh" },
     });
   });
 

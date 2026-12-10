@@ -85,6 +85,7 @@ try {
   writeFileSync(logPath, "")
   const tests = [
     { model: "google/antigravity-gemini-3-flash#high", tool: false },
+    { model: "google/antigravity-gemini-4-neon#xhigh", tool: false },
     { model: "google/antigravity-claude-opus-4-6-thinking#max", tool: false },
     { model: "google/antigravity-gemini-3-flash#high", tool: true },
     { model: "google/antigravity-claude-opus-4-6-thinking#max", tool: true },
@@ -117,9 +118,10 @@ try {
   }
   const records = readFileSync(logPath, "utf8").trim().split("\n").map((line) => JSON.parse(line))
   const requests = records.filter((record) => record.kind === "request")
-  if (records.filter((record) => record.kind === "fixture-setup").length !== 4) throw new Error("Expected exactly four CLI fixture setups")
+  if (records.filter((record) => record.kind === "fixture-setup").length !== tests.length) throw new Error(`Expected exactly ${tests.length} CLI fixture setups`)
   if (records.filter((record) => record.kind === "tool" && record.value === "tool-round-trip").length !== 2) throw new Error("Both model families must execute the tool")
-  if (!requests.some((record) => record.model.includes("gemini") && record.generationConfig?.thinkingConfig?.thinkingLevel?.toLowerCase() === "high")) throw new Error("Gemini variant was lost")
+  if (!requests.some((record) => record.model.includes("gemini-3") && record.generationConfig?.thinkingConfig?.thinkingLevel?.toLowerCase() === "high")) throw new Error("Gemini 3 variant was lost")
+  if (!requests.some((record) => record.model.includes("gemini-4-neon") && record.generationConfig?.thinkingConfig?.thinkingLevel?.toLowerCase() === "xhigh")) throw new Error("Gemini 4 xhigh variant was lost")
   if (!requests.some((record) => record.model.includes("claude") && record.generationConfig?.thinkingConfig?.thinking_budget === 32768)) throw new Error("Claude variant was lost")
   if (requests.filter((record) => record.toolReturned).length < 2) throw new Error("Tool results did not return to both model families")
   console.log(`PASS ${requests.length} fixture transport requests; API key stripping, Hub identity, and daily endpoint checked`)

@@ -51,7 +51,7 @@ export default {
           || !["expired-fixture-access", "fixture-access-token"].includes(value.access)) {
           throw new Error("V2 did not resolve the expected active synthetic OAuth credential")
         }
-        if (kind === "credential-seeded" && (stored.expires !== 0 || stored.access !== "expired-fixture-access")) {
+        if (kind === "credential-seeded" && (stored.expires !== 1 || stored.access !== "expired-fixture-access")) {
           throw new Error("Synthetic credential must start expired in every CLI case")
         }
       }
@@ -111,7 +111,7 @@ export default {
     }
     if (mode !== "pool") {
       const now = Date.now()
-      const value = { type: "oauth", methodID, refresh, access: "expired-fixture-access", expires: 0 }
+      const value = { type: "oauth", methodID, refresh, access: "expired-fixture-access", expires: 1 }
       // Reset expiry for every process, including subsequent tool cases. The
       // legacy mode matches V1 migration's methodID rather than our V2 method.
       database.query(`INSERT INTO credential (id, integration_id, label, value, connector_id, method_id, active, time_created, time_updated)
@@ -121,6 +121,9 @@ export default {
     }
     await ctx.integration.reload()
     await credentialProof("credential-seeded")
+    await ctx.aisdk.hook("sdk", async (event) => {
+      event.options.fetch = globalThis.fetch
+    }, { providerID: "google" })
     await ctx.tool.transform((editor) => editor.add({
       name: "fixture_echo",
       options: { codemode: false },

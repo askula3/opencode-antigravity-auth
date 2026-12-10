@@ -6,6 +6,7 @@
  */
 
 import type { ResolvedModel, ThinkingTier, GoogleSearchConfig } from "./types";
+import { isGeminiThinkingLevelModel } from "./gemini";
 
 export interface ModelResolverOptions {
   cli_first?: boolean;
@@ -23,11 +24,12 @@ export const THINKING_TIER_BUDGETS = {
 } as const;
 
 /**
- * Gemini 3 uses thinkingLevel strings instead of numeric budgets.
- * Flash supports: minimal, low, medium, high
- * Pro supports: low, high (no minimal/medium)
+ * Gemini 3+ (3, 3.x, 4) uses thinkingLevel strings instead of numeric budgets.
+ * Flash / Hydrogen support: minimal, low, medium, high (and xhigh on Gemini 4)
+ * Pro / Neon / Carbon support: low, medium, high, xhigh
  */
-export const GEMINI_3_THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
+export const GEMINI_THINKING_LEVELS = ["minimal", "low", "medium", "high", "xhigh"] as const;
+export const GEMINI_3_THINKING_LEVELS = GEMINI_THINKING_LEVELS;
 
 /**
  * Model aliases - maps user-friendly names to API model names.
@@ -67,6 +69,19 @@ export const MODEL_ALIASES: Record<string, string> = {
 const advertisedModelIds = new Set([
   "claude-opus-5-5-high",
   "claude-sonnet-5-5-high",
+  "gemini-4-carbon-xhigh",
+  "gemini-4-carbon-high",
+  "gemini-4-carbon-medium",
+  "gemini-4-carbon-low",
+  "gemini-4-neon-xhigh",
+  "gemini-4-neon-high",
+  "gemini-4-neon-medium",
+  "gemini-4-neon-low",
+  "gemini-4-hydrogen-xhigh",
+  "gemini-4-hydrogen-high",
+  "gemini-4-hydrogen-medium",
+  "gemini-4-hydrogen-low",
+  "gemini-4-hydrogen-minimal",
   "gemini-4-argon-high",
   "gemini-3.8-flash-high",
   "gemini-3.8-flash-medium",
@@ -80,7 +95,7 @@ export function registerAdvertisedModelIds(ids: Iterable<string>): void {
   for (const id of ids) advertisedModelIds.add(id.toLowerCase());
 }
 
-const TIER_REGEX = /-(minimal|low|medium|high)$/;
+const TIER_REGEX = /-(minimal|low|medium|high|xhigh)$/;
 const QUOTA_PREFIX_REGEX = /^antigravity-/i;
 const GEMINI_3_PRO_REGEX = /^gemini-3(?:\.\d+)?-pro/i;
 const GEMINI_3_FLASH_REGEX = /^gemini-3(?:\.\d+)?-flash/i;
@@ -103,7 +118,7 @@ const IMAGE_GENERATION_MODELS = /image|imagen/i;
 function supportsThinkingTiers(model: string): boolean {
   const lower = model.toLowerCase();
   return (
-    lower.includes("gemini-3") ||
+    isGeminiThinkingLevelModel(lower) ||
     lower.includes("gemini-2.5") ||
     (lower.includes("claude") && lower.includes("thinking"))
   );
@@ -145,9 +160,15 @@ function isThinkingCapableModel(model: string): boolean {
   const lower = model.toLowerCase();
   return (
     lower.includes("thinking") ||
-    lower.includes("gemini-3") ||
+    isGeminiThinkingLevelModel(lower) ||
     lower.includes("gemini-2.5")
   );
+}
+
+function toBudgetTier(tier: ThinkingTier): "low" | "medium" | "high" {
+  if (tier === "minimal") return "low";
+  if (tier === "xhigh") return "high";
+  return tier;
 }
 
 function isGemini3ProModel(model: string): boolean {
@@ -205,8 +226,8 @@ export function resolveModelWithTier(requestedModel: string, options: ModelResol
   const quotaPreference = preferGeminiCli ? "gemini-cli" as const : "antigravity" as const;
   const explicitQuota = isAntigravity || isImageModel;
 
-  const isGemini3 = modelWithoutQuota.toLowerCase().startsWith("gemini-3");
-  const skipAlias = isAntigravity && isGemini3;
+  const isThinkingLevelGemini = isGeminiThinkingLevelModel(modelWithoutQuota);
+  const skipAlias = isAntigravity && isThinkingLevelGemini;
 
   // For Antigravity Gemini 3 Pro models without explicit tier, append default tier
   // Antigravity API: gemini-3-pro requires tier suffix (gemini-3-pro-low/high)
@@ -243,13 +264,13 @@ export function resolveModelWithTier(requestedModel: string, options: ModelResol
     };
   }
 
-  // Check if this is a Gemini 3 model (works for both aliased and skipAlias paths)
-  const isEffectiveGemini3 = resolvedModel.toLowerCase().includes("gemini-3");
+  // Check if this is a Gemini 3+ model (works for both aliased and skipAlias paths)
+  const isEffectiveThinkingLevelGemini = isGeminiThinkingLevelModel(resolvedModel);
   const isClaudeThinking = resolvedModel.toLowerCase().includes("claude") && resolvedModel.toLowerCase().includes("thinking");
 
   if (!tier) {
-    // Gemini 3 models without explicit tier get a default thinkingLevel
-    if (isEffectiveGemini3) {
+    // Gemini 3+ models without explicit tier get a default thinkingLevel
+    if (isEffectiveThinkingLevelGemini) {
       return {
         actualModel: resolvedModel,
         thinkingLevel: "low",
@@ -272,8 +293,8 @@ export function resolveModelWithTier(requestedModel: string, options: ModelResol
     return { actualModel: resolvedModel, isThinkingModel: isThinking, quotaPreference, explicitQuota };
   }
 
-  // Gemini 3 models with tier always get thinkingLevel set
-  if (isEffectiveGemini3) {
+  // Gemini 3+ models with tier always get thinkingLevel set
+  if (isEffectiveThinkingLevelGemini) {
     return {
       actualModel: resolvedModel,
       thinkingLevel: tier,
@@ -286,7 +307,7 @@ export function resolveModelWithTier(requestedModel: string, options: ModelResol
 
   const budgetFamily = getBudgetFamily(resolvedModel);
   const budgets = THINKING_TIER_BUDGETS[budgetFamily];
-  const thinkingBudget = budgets[tier];
+  const thinkingBudget = budgets[toBudgetTier(tier)];
 
   return {
     actualModel: resolvedModel,
@@ -306,7 +327,7 @@ export function getModelFamily(model: string): "claude" | "gemini-flash" | "gemi
   if (lower.includes("claude")) {
     return "claude";
   }
-  if (lower.includes("flash")) {
+  if (lower.includes("flash") || lower.includes("hydrogen") || lower.includes("lite")) {
     return "gemini-flash";
   }
   return "gemini-pro";
@@ -321,13 +342,14 @@ export interface VariantConfig {
 }
 
 /**
- * Maps a thinking budget to Gemini 3 thinking level.
- * ≤8192 → low, ≤16384 → medium, >16384 → high
+ * Maps a thinking budget to Gemini 3+ thinking level.
+ * ≤8192 → low, ≤16384 → medium, ≤32768 → high, >32768 → xhigh
  */
-function budgetToGemini3Level(budget: number): "low" | "medium" | "high" {
+function budgetToGemini3Level(budget: number): "low" | "medium" | "high" | "xhigh" {
   if (budget <= 8192) return "low";
   if (budget <= 16384) return "medium";
-  return "high";
+  if (budget <= 32768) return "high";
+  return "xhigh";
 }
 
 /**
@@ -413,9 +435,9 @@ export function resolveModelWithVariant(
   }
 
   const budget = variantConfig.thinkingBudget;
-  const isGemini3 = base.actualModel.toLowerCase().includes("gemini-3");
+  const isThinkingLevelGemini = isGeminiThinkingLevelModel(base.actualModel);
 
-  if (isGemini3) {
+  if (isThinkingLevelGemini) {
     const level = budgetToGemini3Level(budget);
     const isAntigravityGemini3Pro = base.quotaPreference === "antigravity" &&
       isGemini3ProModel(base.actualModel) &&
@@ -423,8 +445,8 @@ export function resolveModelWithVariant(
 
     let actualModel = base.actualModel;
     if (isAntigravityGemini3Pro) {
-      const baseModel = base.actualModel.replace(/-(low|medium|high)$/, "");
-      actualModel = `${baseModel}-${level}`;
+      const baseModel = base.actualModel.replace(/-(low|medium|high|xhigh)$/, "");
+      actualModel = `${baseModel}-${level === "xhigh" ? "high" : level}`;
     }
 
     return {

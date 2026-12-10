@@ -8,6 +8,7 @@ import {
 } from "../constants";
 import { processImageData } from "./image-saver";
 import type { GoogleSearchConfig } from "./transform/types";
+import { isGeminiThinkingLevelModel } from "./transform/gemini";
 
 const log = createLogger("request-helpers");
 
@@ -732,12 +733,12 @@ export const DEFAULT_THINKING_BUDGET = 16000;
 
 /**
  * Checks if a model name indicates thinking/reasoning capability.
- * Models with "thinking", "gemini-3", or "opus" in their name support extended thinking.
+ * Models with "thinking", Gemini 3+ (3, 3.x, 4), or "opus" in their name support extended thinking.
  */
 export function isThinkingCapableModel(modelName: string): boolean {
   const lowerModel = modelName.toLowerCase();
   return lowerModel.includes("thinking")
-    || lowerModel.includes("gemini-3")
+    || isGeminiThinkingLevelModel(lowerModel)
     || lowerModel.includes("opus");
 }
 
