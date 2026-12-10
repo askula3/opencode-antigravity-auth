@@ -9,7 +9,13 @@ import type { IntegrationMethodRegistration } from "@opencode/plugin/promise/int
 import type { ModelEditor } from "@opencode/plugin/promise/model"
 import type { ProviderEditor } from "@opencode/plugin/promise/provider"
 import type { Info as ToolInfo, ToolContext } from "@opencode/plugin/promise/tool"
-import type { DeepMutable } from "@opencode/plugin/promise/types"
+type DeepMutable<T> = T extends string | number | boolean | symbol | bigint | null | undefined | ((...args: never[]) => unknown)
+  ? T
+  : T extends ReadonlyArray<infer U>
+    ? Array<DeepMutable<U>>
+    : T extends object
+      ? { -readonly [K in keyof T]: DeepMutable<T[K]> }
+      : T
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
 

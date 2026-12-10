@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.2.0] - 2026-12-10
+
+### Added
+
+- Full **Gemini 4** model support (`antigravity-gemini-4-hydrogen`, `antigravity-gemini-4-neon`, `antigravity-gemini-4-carbon`) with `thinkingLevel` control including **`xhigh`**.
+- Generalized Gemini 3+ / 4+ detection (`isGeminiThinkingLevelModel`) across thinking config, thought-signature caching, streaming deduplication, and variant resolution.
+- Automatic `thinkingLevel` variant synthesis and 1M context / 64K output defaults for dynamically discovered Gemini 3+/4+ models in OpenCode V2.
+- Added the `./server` subpath export (`dist/src/v2.js`) with a default export for OpenCode v2.2+ dual-runtime loading.
+- Resilient account verification ping probing `["gemini-4-hydrogen", "gemini-3-flash"]` with automatic `404` fallback.
+
+### Changed
+
+- Upgraded `@opencode/plugin` and `@opencode/client` from pinned `2.1.2` to `^2.4.6` (verified on OpenCode `v2.4.6` and SDK `2.5.1`).
+- Grouped Gemini 4 fast workhorse models (`hydrogen`, `lite`, `flash`) under `gemini-flash` quota/rotation family and reasoning/frontier tiers (`neon`, `carbon`, `argon`, `pro`) under `gemini-pro`.
+- Updated quota summary labels from `"Gemini 3 Pro"` / `"Gemini 3 Flash"` to `"Gemini Pro"` / `"Gemini Flash"`.
+
+### Fixed
+
+- Fixed OAuth refresh on OpenCode v2.4.6+ where `expires: 0` is treated as non-expiring; unknown/zero expiries now default to `1` so `refresh()` triggers properly.
+- Deferred `invalid_grant` connection-status updates outside synchronous `refresh()` execution.
+- Routed `xhigh` thinking-level variants through OpenCode V2's variant `body` overlay to bypass `@ai-sdk/google`'s stale `thinkingLevel` Zod enum.
+
 ## [2.1.2] - 2026-10-27
 
 ### Added

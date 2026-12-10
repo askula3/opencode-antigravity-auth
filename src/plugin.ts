@@ -498,52 +498,63 @@ async function verifyAccountAccess(
     Authorization: `Bearer ${refreshedAuth.access}`,
     "Content-Type": "application/json",
   };
-  const requestBody = {
-    project: projectId,
-    model: "gemini-3-flash",
-    requestType: "agent",
-    userAgent: "antigravity",
-    requestId: `agent-${crypto.randomUUID()}`,
-    request: {
-      model: "gemini-3-flash",
-      contents: [{ role: "user", parts: [{ text: "ping" }] }],
-      generationConfig: { maxOutputTokens: 1, temperature: 0 },
-    },
-  };
+  const verificationModels = ["gemini-4-hydrogen", "gemini-3-flash"] as const;
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 20000);
-
-  let response: Response;
-  try {
-    response = await fetch(`${ANTIGRAVITY_ENDPOINT}/v1internal:streamGenerateContent?alt=sse`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(requestBody),
-      signal: controller.signal,
-    });
-  } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
-      return { status: "error", message: "Verification check timed out." };
-    }
-    return { status: "error", message: `Verification check failed: ${String(error)}` };
-  } finally {
-    clearTimeout(timeoutId);
-  }
-
+  let response: Response | undefined;
   let responseBody = "";
-  try {
-    responseBody = await response.text();
-  } catch {
-    responseBody = "";
-  }
+  for (let i = 0; i < verificationModels.length; i++) {
+    const pingModel = verificationModels[i]!;
+    const requestBody = {
+      project: projectId,
+      model: pingModel,
+      requestType: "agent",
+      userAgent: "antigravity",
+      requestId: `agent-${crypto.randomUUID()}`,
+      request: {
+        model: pingModel,
+        contents: [{ role: "user", parts: [{ text: "ping" }] }],
+        generationConfig: { maxOutputTokens: 1, temperature: 0 },
+      },
+    };
 
-  if (response.ok) {
-    return { status: "ok", message: "Account verification check passed." };
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
+
+    try {
+      response = await fetch(`${ANTIGRAVITY_ENDPOINT}/v1internal:streamGenerateContent?alt=sse`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(requestBody),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") {
+        return { status: "error", message: "Verification check timed out." };
+      }
+      return { status: "error", message: `Verification check failed: ${String(error)}` };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    try {
+      responseBody = await response.text();
+    } catch {
+      responseBody = "";
+    }
+
+    if (response.ok) {
+      return { status: "ok", message: "Account verification check passed." };
+    }
+
+    // Fall back to the next candidate if this model is not found on the account/backend
+    if (response.status === 404 && i < verificationModels.length - 1) {
+      continue;
+    }
+    break;
   }
 
   const extracted = extractVerificationErrorDetails(responseBody);
-  if (response.status === 403 && extracted.validationRequired) {
+  if (response?.status === 403 && extracted.validationRequired) {
     return {
       status: "blocked",
       message: extracted.message ?? "Google requires additional account verification.",
@@ -551,7 +562,7 @@ async function verifyAccountAccess(
     };
   }
 
-  const fallbackMessage = extracted.message ?? `Request failed (${response.status} ${response.statusText}).`;
+  const fallbackMessage = extracted.message ?? `Request failed (${response?.status ?? 0} ${response?.statusText ?? "Unknown"}).`;
   return {
     status: "error",
     message: fallbackMessage,
@@ -2738,8 +2749,8 @@ export const createAntigravityPlugin = (providerId: string) => async (
                       const groups = res.quota!.groups;
                       const groupEntries = [
                         { name: "Claude", data: groups.claude },
-                        { name: "Gemini 3 Pro", data: groups["gemini-pro"] },
-                        { name: "Gemini 3 Flash", data: groups["gemini-flash"] },
+                        { name: "Gemini Pro", data: groups["gemini-pro"] },
+                        { name: "Gemini Flash", data: groups["gemini-flash"] },
                       ].filter(g => g.data);
                       
                       groupEntries.forEach((g, idx) => {

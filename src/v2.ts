@@ -67,7 +67,8 @@ function oauthCredential(auth: OAuthAuthDetails, metadata?: Credential.OAuth["me
     methodID: Integration.MethodID.make(METHOD_ID),
     refresh: auth.refresh,
     access: auth.access ?? "",
-    expires: auth.expires ?? 0,
+    // OpenCode v2.4+ treats expires: 0 as non-expiring; use 1 when unknown so refresh() triggers.
+    expires: auth.expires && auth.expires > 0 ? auth.expires : 1,
     ...(metadata ? { metadata } : {}),
   }
 }
@@ -487,7 +488,6 @@ export const AntigravityV2Plugin = Plugin.define({
           },
           async refresh(credential) {
             return runCredentialOperation(async () => {
-              const sourceConnection = await ctx.integration.connection.active(PROVIDER_ID)
               const stored = await loadManagedAccounts()
               const original = stored?.accounts.find(account => matchesAccountToken(account, parseRefreshParts(credential.refresh).refreshToken) || (typeof credential.metadata?.antigravityAccountId === "string" && account.id === credential.metadata.antigravityAccountId))
               const previous = original?.id ? { ...credential, refresh: formatRefreshParts(original), metadata: { ...credential.metadata, antigravityAccountId: original.id } } : credential
@@ -504,8 +504,16 @@ export const AntigravityV2Plugin = Plugin.define({
                     const account = stored.accounts.find(item => item.refreshToken === parseRefreshParts(previous.refresh).refreshToken)
                     if (account) { account.enabled = false; revoked = true }
                   })
-                  const boundID = sourceConnection?.type === "credential" ? await ctx.storage.get(`connection-account:${sourceConnection.id}`) : undefined
-                  if (revoked && sourceConnection && typeof boundID === "string" && boundID === original?.id) await ctx.integration.connection.status({ integrationID: PROVIDER_ID, connection: sourceConnection, status: { status: "needs_auth", message: "Google revoked this account; sign in again." } })
+                  if (revoked && original?.id) {
+                    // Defer connection status update so refresh() never re-enters ctx.integration.connection synchronously.
+                    void runCredentialOperation(async () => {
+                      const sourceConnection = await ctx.integration.connection.active(PROVIDER_ID)
+                      const boundID = sourceConnection?.type === "credential" ? await ctx.storage.get(`connection-account:${sourceConnection.id}`) : undefined
+                      if (sourceConnection && typeof boundID === "string" && boundID === original.id) {
+                        await ctx.integration.connection.status({ integrationID: PROVIDER_ID, connection: sourceConnection, status: { status: "needs_auth", message: "Google revoked this account; sign in again." } })
+                      }
+                    }).catch(() => undefined)
+                  }
                   invalidateLoader()
                 }
                 // Core resolves credentials before model construction. Keep that
@@ -658,3 +666,5 @@ export const AntigravityV2Plugin = Plugin.define({
     }
   },
 })
+
+export default AntigravityV2Plugin

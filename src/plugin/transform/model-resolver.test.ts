@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   ADVERTISED_TIER_SUFFIX_MODEL_IDS,
+  getModelFamily,
   isAdvertisedTierSuffixModel,
   resolveModelWithTier,
   resolveModelWithVariant,
@@ -378,5 +379,31 @@ describe("advertised tier-suffix model IDs", () => {
     expect(resolveModelWithTier("claude-opus-4-6-thinking-high").actualModel).toBe("claude-opus-4-6-thinking");
     expect(resolveModelWithTier("gemini-3-pro-high").actualModel).toBe("gemini-3-pro");
     expect(resolveModelForHeaderStyle("gemini-3-pro-high", "antigravity").actualModel).toBe("gemini-3-pro-high");
+  });
+
+  it("supports Gemini 4 models and xhigh thinking levels", () => {
+    const neon = resolveModelWithTier("antigravity-gemini-4-neon");
+    expect(neon.actualModel).toBe("gemini-4-neon");
+    expect(neon.thinkingLevel).toBe("low");
+    expect(neon.isThinkingModel).toBe(true);
+
+    const neonXhigh = resolveModelWithTier("antigravity-gemini-4-neon-xhigh");
+    expect(neonXhigh.actualModel).toBe("gemini-4-neon-xhigh");
+    expect(neonXhigh.thinkingLevel).toBe("xhigh");
+    expect(neonXhigh.isThinkingModel).toBe(true);
+
+    const carbonVariant = resolveModelWithVariant("antigravity-gemini-4-carbon", { thinkingBudget: 40000 });
+    expect(carbonVariant.actualModel).toBe("gemini-4-carbon");
+    expect(carbonVariant.thinkingLevel).toBe("xhigh");
+    expect(carbonVariant.thinkingBudget).toBeUndefined();
+
+    // Gemini 4 models should not be rewritten to -preview on gemini-cli header style
+    expect(resolveModelForHeaderStyle("antigravity-gemini-4-hydrogen", "gemini-cli").actualModel).toBe("gemini-4-hydrogen");
+  });
+
+  it("groups Gemini 4 Hydrogen with gemini-flash and Neon/Carbon with gemini-pro", () => {
+    expect(getModelFamily("gemini-4-hydrogen")).toBe("gemini-flash");
+    expect(getModelFamily("gemini-4-neon")).toBe("gemini-pro");
+    expect(getModelFamily("gemini-4-carbon")).toBe("gemini-pro");
   });
 });

@@ -82,6 +82,12 @@ describe("transform/gemini", () => {
       expect(isGemini3Model("GEMINI-3-PRO")).toBe(true);
     });
 
+    it("returns true for Gemini 4 models", () => {
+      expect(isGemini3Model("gemini-4-hydrogen")).toBe(true);
+      expect(isGemini3Model("gemini-4-neon")).toBe(true);
+      expect(isGemini3Model("gemini-4-carbon")).toBe(true);
+    });
+
     it("returns false for gemini-2.5-pro", () => {
       expect(isGemini3Model("gemini-2.5-pro")).toBe(false);
     });

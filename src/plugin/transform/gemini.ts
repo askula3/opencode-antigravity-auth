@@ -131,11 +131,22 @@ export function isGeminiModel(model: string): boolean {
   return lower.includes("gemini") && !lower.includes("claude");
 }
 
+const GEMINI_THINKING_LEVEL_REGEX = /gemini-(?:[3-9]|\d{2,})(?:\.\d+)?/i;
+
 /**
- * Check if a model is Gemini 3 (uses thinkingLevel string).
+ * Check if a model is Gemini 3+ (Gemini 3, 3.x, 4, etc.), which uses thinkingLevel strings.
+ */
+export function isGeminiThinkingLevelModel(model: string): boolean {
+  const lower = model.toLowerCase();
+  return !lower.includes("claude") && GEMINI_THINKING_LEVEL_REGEX.test(lower);
+}
+
+/**
+ * Check if a model is Gemini 3 or newer (uses thinkingLevel string).
+ * Preserved as an alias for backward compatibility.
  */
 export function isGemini3Model(model: string): boolean {
-  return model.toLowerCase().includes("gemini-3");
+  return isGeminiThinkingLevelModel(model);
 }
 
 /**
@@ -379,8 +390,8 @@ export function applyGeminiTransforms(
   if (normalizedThinking) {
     let thinkingConfig: ThinkingConfig;
 
-    if (tierThinkingLevel && isGemini3Model(model)) {
-      // Gemini 3 uses thinkingLevel string
+    if (tierThinkingLevel && isGeminiThinkingLevelModel(model)) {
+      // Gemini 3+ (3, 3.x, 4) uses thinkingLevel string
       thinkingConfig = buildGemini3ThinkingConfig(
         normalizedThinking.includeThoughts ?? true,
         tierThinkingLevel,

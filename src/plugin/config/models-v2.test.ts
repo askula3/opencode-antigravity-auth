@@ -32,6 +32,25 @@ describe("OpenCode V2 models", () => {
       variants: [],
     })
     expect(resolveModelForHeaderStyle("antigravity-gemini-3.9-flash-medium", "antigravity").actualModel).toBe("gemini-3.9-flash-medium")
-    expect(OPENCODE_V2_MODEL_DEFINITIONS["antigravity-gemini-3.8-flash-high"]).toBeDefined()
+    expect(OPENCODE_V2_MODEL_DEFINITIONS["antigravity-gemini-4-hydrogen"]).toMatchObject({
+      variants: expect.arrayContaining([{ id: "xhigh", body: { generationConfig: { thinkingConfig: { thinkingLevel: "xhigh" } } } }]),
+    })
+    expect(OPENCODE_V2_MODEL_DEFINITIONS["antigravity-gemini-4-neon"]).toBeDefined()
+    expect(OPENCODE_V2_MODEL_DEFINITIONS["antigravity-gemini-4-carbon"]).toBeDefined()
+  })
+
+  it("synthesizes thinkingLevel variants and 1M context defaults for dynamically discovered Gemini 4+ models", () => {
+    const catalog = buildAccountModelDefinitions({
+      "gemini-4.5-helium": { displayName: "Gemini 4.5 Helium", supportsThinking: true },
+      "gemini-4-neon-xhigh": { displayName: "Gemini 4 Neon (Extra High)" },
+    })
+    expect(catalog["antigravity-gemini-4.5-helium"]).toMatchObject({
+      limit: { context: 1048576, output: 65536 },
+      variants: expect.arrayContaining([
+        { id: "low", settings: { thinkingConfig: { thinkingLevel: "low" } } },
+        { id: "xhigh", body: { generationConfig: { thinkingConfig: { thinkingLevel: "xhigh" } } } },
+      ]),
+    })
+    expect(catalog["antigravity-gemini-4-neon-xhigh"]?.variants).toEqual([])
   })
 })
