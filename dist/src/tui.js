@@ -2,9 +2,11 @@ import { AntigravityAccountsRpc } from "./plugin/account-rpc.js";
 import { formatQuotaDescription } from "./plugin/ui/quota.js";
 export const AntigravityTuiPlugin = {
     id: "opencode-antigravity-auth",
+    /** Registers the /antigravity account and quota management TUI command. */
     setup(ctx) {
         const rpc = ctx.client.rpc(AntigravityAccountsRpc);
         const location = () => ({ location: ctx.location ?? ctx.data.location.default() });
+        /** Runs the interactive Antigravity OAuth prompt from the account menu. */
         async function login() {
             const { data: attempt } = await ctx.client.integration.oauth.connect({
                 integrationID: "google", methodID: "antigravity", answer: { manual: true }, ...location(),
@@ -16,7 +18,6 @@ export const AntigravityTuiPlugin = {
                     return;
                 await ctx.client.integration.oauth.complete({ integrationID: "google", attemptID: attempt.attemptID, code: code.trim(), ...location() });
                 completed = true;
-                await rpc.models({}, location());
                 ctx.ui.toast.show({ message: "Google account connected", variant: "success" });
             }
             finally {

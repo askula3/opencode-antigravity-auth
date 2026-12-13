@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { AntigravityConfigSchema, DEFAULT_CONFIG } from "./schema.js";
 import { createLogger } from "../logger.js";
+import { getPluginLogsDir } from "../paths.js";
 const log = createLogger("config");
 // =============================================================================
 // Path Utilities
@@ -126,9 +127,11 @@ export function configExists(path) {
 }
 /**
  * Get the default logs directory.
+ * Logs are plugin state, so they live in the data directory instead of the
+ * config directory that OpenCode watches.
  */
 export function getDefaultLogsDir() {
-    return join(getConfigDir(), "antigravity-logs");
+    return getPluginLogsDir();
 }
 let runtimeConfig = null;
 export function initRuntimeConfig(config) {

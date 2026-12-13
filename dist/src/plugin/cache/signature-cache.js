@@ -11,22 +11,16 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
-import { homedir } from "node:os";
 import { tmpdir } from "node:os";
+import { getSignatureCachePath, moveLegacyStateFile } from "../paths.js";
 import { ensureGitignoreSync } from "../storage.js";
 // =============================================================================
 // Path Utilities
 // =============================================================================
-function getConfigDir() {
-    const platform = process.platform;
-    if (platform === "win32") {
-        return join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "opencode");
-    }
-    const xdgConfig = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
-    return join(xdgConfig, "opencode");
-}
 function getCacheFilePath() {
-    return join(getConfigDir(), "antigravity-signature-cache.json");
+    // Older releases kept the cache in the config directory; move it once.
+    moveLegacyStateFile("antigravity-signature-cache.json");
+    return getSignatureCachePath();
 }
 // =============================================================================
 // Signature Cache Class

@@ -672,7 +672,14 @@ export function prepareAntigravityRequest(input, init, accessToken, projectId, e
                     tierThinkingBudget = undefined;
                 }
                 else if (variantConfig?.thinkingBudget) {
-                    if (isThinkingLevelGemini) {
+                    const isSuffixedGemini4Plus = /gemini-(?:[4-9]|\d{2,})(?:[.-]|$)/i.test(effectiveModel) &&
+                        /-(minimal|low|medium|high|xhigh)$/i.test(effectiveModel);
+                    if (isSuffixedGemini4Plus && tierThinkingLevel) {
+                        // The Gemini 4+ level suffix is part of the selected backend ID; a legacy
+                        // thinkingBudget should not downgrade it.
+                        log.debug(`[ThinkingResolution] ignoring thinkingBudget for ${effectiveModel}, level suffix wins`);
+                    }
+                    else if (isThinkingLevelGemini) {
                         // Legacy format for Gemini 3+ - convert with deprecation warning
                         log.warn("[Deprecated] Using thinkingBudget for Gemini 3+ model. Use thinkingLevel instead.");
                         tierThinkingLevel = variantConfig.thinkingBudget <= 8192 ? "low"

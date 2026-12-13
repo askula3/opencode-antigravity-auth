@@ -326,6 +326,14 @@ function selectBestVerificationUrl(urls: string[]): string | undefined {
   return unique[0];
 }
 
+function isSubscriptionRequiredError(bodyText: string): boolean {
+  const lower = decodeEscapedText(bodyText).toLowerCase();
+  return (
+    lower.includes("subscription_required") ||
+    (lower.includes("cloudaicompanion.googleapis.com") && lower.includes("#3501"))
+  );
+}
+
 function extractVerificationErrorDetails(bodyText: string): {
   validationRequired: boolean;
   message?: string;
@@ -1620,6 +1628,8 @@ export const createAntigravityPlugin = (providerId: string) => async (
             return accountManager.hasOtherAccountWithAntigravityAvailable(currentAccount.index, family, model, eligible);
           };
 
+          let consecutiveImmediateSwitches = 0;
+
           while (true) {
             // Check for abort at the start of each iteration
             checkAborted();
@@ -1700,6 +1710,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
                   softQuotaToastShown = true;
                 }
                 
+                consecutiveImmediateSwitches = 0;
                 await sleep(softQuotaWaitMs, abortSignal);
                 continue;
               }
@@ -1749,6 +1760,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
               }
 
               // Wait for the rate-limit cooldown to expire, then retry
+              consecutiveImmediateSwitches = 0;
               await sleep(waitMs, abortSignal);
               continue;
             }
@@ -2033,6 +2045,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
             }
             
             while (!shouldSwitchAccount) {
+            consecutiveImmediateSwitches = 0;
             
             // Flag to force thinking recovery on retry after API error
             let forceThinkingRecovery = false;
@@ -2361,6 +2374,29 @@ export const createAntigravityPlugin = (providerId: string) => async (
                     shouldSwitchAccount = true;
                     break;
                   }
+
+                  if (
+                    headerStyle === "gemini-cli" &&
+                    family === "gemini" &&
+                    isSubscriptionRequiredError(errorBodyText)
+                  ) {
+                    const geminiCliCooldownMs = 60 * 60 * 1000;
+                    accountManager.markRateLimited(account, geminiCliCooldownMs, family, "gemini-cli");
+                    accountManager.requestSaveToDisk();
+                    pushDebug(`gemini-cli subscription required (403 #3501): cooling down gemini-cli for account ${account.index}`);
+
+                    if (
+                      allowQuotaFallback &&
+                      !accountManager.isRateLimitedForHeaderStyle(account, family, "antigravity", model)
+                    ) {
+                      headerStyle = "antigravity";
+                      continue;
+                    }
+
+                    lastFailure = createFailureContext(response);
+                    shouldSwitchAccount = true;
+                    break;
+                  }
                 }
 
                 const shouldRetryEndpoint = (
@@ -2546,8 +2582,10 @@ export const createAntigravityPlugin = (providerId: string) => async (
             } // end headerStyleLoop
             
             if (shouldSwitchAccount) {
-              // Avoid tight retry loops when there's only one account.
-              if (accountCount <= 1) {
+              consecutiveImmediateSwitches += 1;
+              // Avoid tight retry loops when there's only one account or when
+              // multi-account switching spins without reaching an endpoint attempt.
+              if (accountCount <= 1 || consecutiveImmediateSwitches > accountCount) {
                 if (lastFailure) {
                   return transformAntigravityResponse(
                     lastFailure.response,
@@ -3543,4 +3581,5 @@ export const __testExports = {
   getHeaderStyleFromUrl,
   resolveHeaderRoutingDecision,
   resolveQuotaFallbackHeaderStyle,
+  isSubscriptionRequiredError,
 };

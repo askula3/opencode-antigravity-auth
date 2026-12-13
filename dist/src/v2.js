@@ -28,6 +28,55 @@ const SDK_PACKAGE = typeof import.meta.resolve === "function"
 const GOOGLE_PACKAGE = `aisdk:${SDK_PACKAGE}`;
 const API_KEY_SENTINEL = "antigravity-oauth";
 const ownsModel = (id) => id.startsWith("antigravity-");
+const INSTANCE_REGISTRY_KEY = Symbol.for("opencode.antigravity.activeInstances");
+/**
+ * Reload-stable registry of active instances. A reloaded module evaluation reads
+ * the same map, so cached SDK closures can find the instance that replaced them.
+ */
+function getActiveInstanceRegistry() {
+    const g = globalThis;
+    return g[INSTANCE_REGISTRY_KEY] ??= new Map();
+}
+/**
+ * Identity of one plugin instance. A directory alone is not unique: several
+ * workspaces can share it, and forwarding across them would apply another
+ * workspace's model-access snapshot.
+ */
+function instanceKey(location) {
+    const workspace = location?.workspaceID ?? location?.project?.id;
+    return `${location?.directory ?? ""}\u0000${workspace ?? ""}`;
+}
+/**
+ * Deadline for a forwarded request to wait for its replacement's setup. Setup
+ * performs model discovery, which can stall on a token refresh; without a bound
+ * the chat request would stay pending forever.
+ */
+const REPLACEMENT_SETUP_TIMEOUT_MS = 30_000;
+/**
+ * Await an instance's setup, bounded by {@link REPLACEMENT_SETUP_TIMEOUT_MS} and
+ * by the caller's abort signal. A failed setup resolves to "failed" so the caller
+ * can re-read the registry instead of routing through it; a stall rejects.
+ */
+function awaitSetup(instance, signal) {
+    return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(signal.reason ?? new Error("Antigravity request aborted"));
+            return;
+        }
+        let timer;
+        const onAbort = () => reject(signal?.reason ?? new Error("Antigravity request aborted"));
+        const finish = (settle) => () => {
+            if (timer)
+                clearTimeout(timer);
+            signal?.removeEventListener("abort", onAbort);
+            settle();
+        };
+        timer = setTimeout(finish(() => reject(new Error("Antigravity plugin replacement did not finish starting"))), REPLACEMENT_SETUP_TIMEOUT_MS);
+        timer.unref?.();
+        signal?.addEventListener("abort", onAbort, { once: true });
+        instance.ready.then(finish(() => resolve("ready")), finish(() => resolve("failed")));
+    });
+}
 function mergeBody(base, overlay) {
     const result = { ...base };
     for (const [key, value] of Object.entries(overlay)) {
@@ -78,9 +127,12 @@ function isAntigravityCredential(value, accounts = [], boundID) {
 /** OpenCode 2.1's source transforms and AI SDK 3 transport adapter. */
 export const AntigravityV2Plugin = Plugin.define({
     id: "opencode-antigravity-auth",
+    /** Registers OpenCode V2 auth, provider/model transforms, tools, and live catalog discovery. */
     async setup(ctx) {
         const client = transportClient();
         const outbound = new AsyncLocalStorage();
+        const locationKey = instanceKey(ctx.location);
+        const registry = getActiveInstanceRegistry();
         let modelAccounts = {};
         let accountCatalogLoaded = false;
         const transport = await createAntigravityPlugin(PROVIDER_ID)({
@@ -112,6 +164,11 @@ export const AntigravityV2Plugin = Plugin.define({
         accountCatalogLoaded = !!validCache;
         if (validCache)
             modelAccounts = cached.accounts;
+        let requestPoolIdentity = accountPoolIdentity(saved?.accounts ?? []);
+        let catalogPoolIdentity = validCache ? cached.identity : undefined;
+        let catalogReloadCount = 0;
+        let providerReloadPending = false;
+        const staleCatalogModels = new Set();
         let discoveryGeneration = 0;
         let catalogSnapshot;
         const catalogWrites = new Set();
@@ -125,7 +182,16 @@ export const AntigravityV2Plugin = Plugin.define({
                 pending = catalogSnapshot;
             }
         };
-        const discoverModels = async () => {
+        /** Reloads the provider registration and keeps publication pending until it succeeds. */
+        const reloadProvider = async () => {
+            providerReloadPending = true;
+            await ctx.provider.reload();
+            staleCatalogModels.clear();
+            providerReloadPending = false;
+            catalogReloadCount += 1;
+        };
+        /** Queries enabled accounts' selectable catalogs and reloads the provider models. */
+        const discoverModels = async (abortRequests = true) => {
             const discovery = ++discoveryGeneration;
             await resolveAuth();
             const stored = await loadManagedAccounts();
@@ -141,7 +207,7 @@ export const AntigravityV2Plugin = Plugin.define({
             const models = {};
             const eligibleAccounts = {};
             if (discovery === discoveryGeneration) {
-                invalidateLoader();
+                invalidateLoader(abortRequests);
                 await transport.flush?.();
             }
             const latest = await updateAccounts(latest => {
@@ -171,14 +237,18 @@ export const AntigravityV2Plugin = Plugin.define({
             });
             // Credentials remain valuable after a concurrent pool change, but only
             // the newest complete discovery for this pool may replace the catalog.
-            if (disposed || discovery !== discoveryGeneration || accountPoolIdentity(latest?.accounts ?? []) !== accountPoolIdentity(accounts))
+            const latestPoolIdentity = accountPoolIdentity(latest?.accounts ?? []);
+            hasSavedAccounts = Boolean(latest?.accounts.some(account => account.enabled !== false && !!account.refreshToken));
+            if (disposed || discovery !== discoveryGeneration || latestPoolIdentity !== accountPoolIdentity(accounts))
                 return Object.keys(modelDefinitions).length;
             if (!successful.length)
                 throw new Error(results.find(result => result.error)?.error ?? "Google did not return a model catalog. Check account access and try again.");
             modelDefinitions = buildAccountModelDefinitions(models);
             modelAccounts = eligibleAccounts;
             accountCatalogLoaded = true;
-            catalogSnapshot = JSON.parse(JSON.stringify({ version: 3, identity: accountPoolIdentity(latest?.accounts ?? []), updatedAt: Date.now(), models, accounts: eligibleAccounts }));
+            catalogPoolIdentity = latestPoolIdentity;
+            providerReloadPending = true;
+            catalogSnapshot = JSON.parse(JSON.stringify({ version: 3, identity: latestPoolIdentity, updatedAt: Date.now(), models, accounts: eligibleAccounts }));
             const writing = writeCatalog();
             catalogWrites.add(writing);
             try {
@@ -187,16 +257,59 @@ export const AntigravityV2Plugin = Plugin.define({
             finally {
                 catalogWrites.delete(writing);
             }
-            await ctx.provider.reload();
+            await reloadProvider();
             return Object.keys(modelDefinitions).length;
         };
-        const refreshModels = () => {
+        /** Starts a tracked catalog discovery run unless the plugin is disposed. */
+        const refreshModels = (abortRequests = true) => {
             if (disposed)
                 return Promise.reject(new Error("Antigravity plugin has been disposed"));
-            const discovering = discoverModels();
+            const discovering = discoverModels(abortRequests);
             discoveries.add(discovering);
             void discovering.then(() => discoveries.delete(discovering), () => discoveries.delete(discovering));
             return discovering;
+        };
+        /** Refreshes catalog discovery and provider state after account pool updates. */
+        const syncPoolModels = async (abortRequests = true) => {
+            const beforeReloads = catalogReloadCount;
+            const initialAccounts = (await loadManagedAccounts())?.accounts ?? [];
+            const initialPoolIdentity = accountPoolIdentity(initialAccounts);
+            hasSavedAccounts = initialAccounts.some(account => account.enabled !== false && !!account.refreshToken);
+            if (abortRequests)
+                requestPoolIdentity = initialPoolIdentity;
+            if (hasSavedAccounts && !disposed && ctx.options.discoverModels !== false) {
+                try {
+                    await refreshModels(abortRequests);
+                }
+                catch (error) {
+                    if (!disposed)
+                        log.warn("Model refresh unavailable", { error: String(error) });
+                }
+            }
+            if (disposed)
+                return;
+            const currentAccounts = (await loadManagedAccounts())?.accounts ?? [];
+            const currentPoolIdentity = accountPoolIdentity(currentAccounts);
+            hasSavedAccounts = currentAccounts.some(account => account.enabled !== false && !!account.refreshToken);
+            if (abortRequests) {
+                if (requestPoolIdentity !== currentPoolIdentity)
+                    invalidateLoader(true);
+                requestPoolIdentity = currentPoolIdentity;
+            }
+            if (accountCatalogLoaded && catalogPoolIdentity !== currentPoolIdentity) {
+                for (const id of Object.keys(modelDefinitions)) {
+                    if (!OPENCODE_V2_MODEL_DEFINITIONS[id])
+                        staleCatalogModels.add(id);
+                }
+                modelDefinitions = OPENCODE_V2_MODEL_DEFINITIONS;
+                modelAccounts = {};
+                accountCatalogLoaded = false;
+                catalogPoolIdentity = undefined;
+                providerReloadPending = true;
+            }
+            if (catalogReloadCount === beforeReloads || providerReloadPending) {
+                await reloadProvider();
+            }
         };
         const listeners = new Set();
         const lifetime = new AbortController();
@@ -275,7 +388,7 @@ export const AntigravityV2Plugin = Plugin.define({
             } : undefined);
         };
         const currentAuth = async () => (await resolveAuth())?.auth;
-        /** Reconciles credential ownership and retries catalog reloads until one succeeds. */
+        /** Reconciles credential ownership, triggers missing catalog discovery, and retries reloads. */
         const refreshModelAccess = (reload) => {
             // Read changes in order, including switches during the initial resolution.
             modelAccessRefresh = modelAccessRefresh.then(async () => {
@@ -285,13 +398,35 @@ export const AntigravityV2Plugin = Plugin.define({
                     const stored = value?.type === "oauth" && value.methodID === "oauth" ? await loadAccounts() : undefined;
                     const boundID = connection?.type === "credential" ? await ctx.storage.get(`connection-account:${connection.id}`) : undefined;
                     const next = isAntigravityCredential(value, stored?.accounts, boundID);
-                    if (disposed || (next === usesAntigravityOAuth && !modelReloadPending))
+                    const pool = reload && (next || accountCatalogLoaded) ? (stored ?? await loadManagedAccounts()) : undefined;
+                    const nextHasSavedAccounts = pool ? pool.accounts.some(account => account.enabled !== false && !!account.refreshToken) : hasSavedAccounts;
+                    const poolIdentity = pool ? accountPoolIdentity(pool.accounts) : undefined;
+                    const requestOwnerChanged = Boolean(reload && poolIdentity !== undefined && poolIdentity !== requestPoolIdentity);
+                    const staleCatalog = Boolean(reload && accountCatalogLoaded && poolIdentity !== undefined && catalogPoolIdentity !== poolIdentity);
+                    const needsDiscovery = Boolean(reload && next && nextHasSavedAccounts && ctx.options.discoverModels !== false && (!accountCatalogLoaded || catalogPoolIdentity !== poolIdentity));
+                    const hadSavedAccounts = hasSavedAccounts;
+                    if (pool)
+                        hasSavedAccounts = nextHasSavedAccounts;
+                    if (requestOwnerChanged && poolIdentity !== undefined) {
+                        invalidateLoader(true);
+                        requestPoolIdentity = poolIdentity;
+                    }
+                    if (reload && hadSavedAccounts !== hasSavedAccounts)
+                        providerReloadPending = true;
+                    const accessChanged = next !== usesAntigravityOAuth;
+                    if (disposed || (!accessChanged && !modelReloadPending && !providerReloadPending && !needsDiscovery && !staleCatalog && !requestOwnerChanged))
                         return;
                     usesAntigravityOAuth = next;
-                    if (reload) {
+                    if (reload && (accessChanged || modelReloadPending)) {
                         modelReloadPending = true;
                         await ctx.model.reload();
                         modelReloadPending = false;
+                    }
+                    if ((needsDiscovery || staleCatalog) && !disposed) {
+                        await syncPoolModels(requestOwnerChanged);
+                    }
+                    else if (reload && !disposed && providerReloadPending) {
+                        await reloadProvider();
                     }
                 }
                 catch (error) {
@@ -419,28 +554,72 @@ export const AntigravityV2Plugin = Plugin.define({
             }
             return result ?? getLoader();
         };
-        const scopedFetch = (fallback, body) => (input, init) => runCredentialOperation(async () => {
-            if (disposed)
-                throw new Error("Antigravity plugin has been disposed");
-            const original = typeof fallback === "function" ? fallback : globalThis.fetch;
-            if (!await currentAuth())
-                throw new Error("Connect Google with Antigravity OAuth and enable an account to use this model");
-            if (body && typeof init?.body === "string") {
-                init = { ...init, body: JSON.stringify(mergeBody(JSON.parse(init.body), body)) };
-            }
-            const interceptor = await getLoader();
-            const signal = AbortSignal.any([
-                lifetime.signal,
-                requestLifetime.signal,
-                ...(init?.signal ? [init.signal] : input instanceof Request ? [input.signal] : []),
-            ]);
-            return outbound.run(original, () => interceptor.fetch(input instanceof URL ? input.toString() : input, { ...init, signal }));
+        let settleReady;
+        const ready = new Promise((resolve, reject) => {
+            settleReady = failure => { if (failure === undefined)
+                resolve();
+            else
+                reject(failure); };
         });
+        // Forwarders may never await this promise; keep a rejection from going unhandled.
+        void ready.catch(() => undefined);
+        const thisInstance = {
+            ready,
+            fetch: (input, init, bodyOverlay, fallback) => runCredentialOperation(async () => {
+                if (disposed)
+                    throw new Error("Antigravity plugin has been disposed");
+                const original = typeof fallback === "function" ? fallback : globalThis.fetch;
+                if (!await currentAuth())
+                    throw new Error("Connect Google with Antigravity OAuth and enable an account to use this model");
+                if (bodyOverlay && typeof init?.body === "string") {
+                    init = { ...init, body: JSON.stringify(mergeBody(JSON.parse(init.body), bodyOverlay)) };
+                }
+                const interceptor = await getLoader();
+                const signal = AbortSignal.any([
+                    lifetime.signal,
+                    requestLifetime.signal,
+                    ...(init?.signal ? [init.signal] : input instanceof Request ? [input.signal] : []),
+                ]);
+                return outbound.run(original, () => interceptor.fetch(input instanceof URL ? input.toString() : input, { ...init, signal }));
+            }),
+        };
+        registry.set(locationKey, thisInstance);
+        /**
+         * Resolve the instance that replaced this one for the same workspace.
+         * Setup is awaited before forwarding, bounded so a stalled discovery cannot
+         * leave the request pending, and a failed setup is never used: the registry
+         * is re-read so a restored instance can serve the request, otherwise the
+         * request reports disposal.
+         */
+        const replacementInstance = async (signal) => {
+            const seen = new Set([thisInstance]);
+            for (;;) {
+                const candidate = registry.get(locationKey);
+                if (!candidate || seen.has(candidate))
+                    throw new Error("Antigravity plugin has been disposed");
+                seen.add(candidate);
+                if (await awaitSetup(candidate, signal) === "failed")
+                    continue;
+                if (registry.get(locationKey) === candidate)
+                    return candidate;
+                // A newer instance replaced this one while its setup was still pending.
+            }
+        };
+        const scopedFetch = (fallback, body) => (input, init) => {
+            if (disposed) {
+                return replacementInstance(init?.signal ?? undefined).then(replacement => replacement.fetch(input, init, body, fallback));
+            }
+            return thisInstance.fetch(input, init, body, fallback);
+        };
         let cleaning;
         const cleanup = () => {
             if (cleaning)
                 return cleaning;
             disposed = true;
+            settleReady(new Error("Antigravity plugin has been disposed"));
+            if (registry.get(locationKey) === thisInstance) {
+                registry.delete(locationKey);
+            }
             cleaning = Promise.resolve().then(async () => {
                 lifetime.abort(new Error("Antigravity plugin disposed"));
                 await Promise.allSettled([...listeners].map((listener) => listener.close()));
@@ -467,6 +646,7 @@ export const AntigravityV2Plugin = Plugin.define({
                             { key: "manual", type: "boolean", title: "Paste an authorization code or callback URL", default: true },
                         ],
                     },
+                    /** Starts interactive or loopback Antigravity OAuth authorization. */
                     async authorize(answer) {
                         return runCredentialOperation(async () => {
                             const auth = await authorizeAntigravity(typeof answer.projectId === "string" ? answer.projectId : "");
@@ -475,6 +655,7 @@ export const AntigravityV2Plugin = Plugin.define({
                             const state = new URL(auth.url).searchParams.get("state");
                             if (!state)
                                 throw new Error("Antigravity authorization did not provide OAuth state");
+                            /** Exchanges an OAuth callback or code, persists the account, and discovers its models. */
                             const complete = (input) => runCredentialOperation(async () => {
                                 let code = input.trim();
                                 if (/^https?:\/\//i.test(code)) {
@@ -503,7 +684,15 @@ export const AntigravityV2Plugin = Plugin.define({
                                 });
                                 await ctx.storage.remove("pool-selection");
                                 invalidateLoader();
-                                return oauthCredential({ ...result, type: "oauth" }, { ...(result.email ? { email: result.email } : {}), ...(account?.id ? { antigravityAccountId: account.id } : {}) });
+                                try {
+                                    await syncPoolModels(true);
+                                }
+                                catch (error) {
+                                    if (!disposed)
+                                        log.warn("Could not reload provider after OAuth login", { error: String(error) });
+                                }
+                                const latest = account?.id ? (await loadAccounts())?.accounts.find(item => item.id === account.id) : undefined;
+                                return oauthCredential(latest ? { ...result, type: "oauth", refresh: formatRefreshParts(latest) } : { ...result, type: "oauth" }, { ...(result.email ? { email: result.email } : {}), ...(account?.id ? { antigravityAccountId: account.id } : {}) });
                             });
                             if (answer.manual !== false) {
                                 return { url: auth.url, instructions: "Open this URL, then paste the authorization code or full callback URL.", mode: "code", callback: complete };
@@ -597,10 +786,11 @@ export const AntigravityV2Plugin = Plugin.define({
                             provider.activation = "enabled";
                     });
                 }
-                if (accountCatalogLoaded) {
+                if (accountCatalogLoaded || staleCatalogModels.size > 0) {
                     for (const id of editor.get(PROVIDER_ID)?.models.keys() ?? []) {
-                        if (ownsModel(id) && !modelDefinitions[id])
+                        if (ownsModel(id) && !modelDefinitions[id] && (accountCatalogLoaded || staleCatalogModels.has(id))) {
                             editor.models.remove(PROVIDER_ID, id);
+                        }
                     }
                 }
                 for (const [id, definition] of Object.entries(modelDefinitions)) {
@@ -699,26 +889,16 @@ export const AntigravityV2Plugin = Plugin.define({
             registrations.push(await registerAccountManagement(ctx, client, async () => {
                 invalidateLoader();
                 await transport.flush?.();
-            }, refreshModels, async () => {
-                hasSavedAccounts = (await loadAccounts())?.accounts.some(account => account.enabled !== false);
-                if (hasSavedAccounts && ctx.options.discoverModels !== false) {
-                    try {
-                        await refreshModels();
-                    }
-                    catch (error) {
-                        log.warn("Model refresh unavailable", { error: String(error) });
-                    }
-                }
-                await ctx.provider.reload();
-            }, runCredentialOperation));
+            }, () => refreshModels(false), () => syncPoolModels(true), runCredentialOperation));
             if (hasSavedAccounts && ctx.options.discoverModels !== false && (!validCache || Date.now() - (cached?.updatedAt ?? 0) > 3600_000)) {
                 try {
-                    await refreshModels();
+                    await refreshModels(false);
                 }
                 catch (error) {
                     log.warn("Model discovery unavailable; using cached or fallback models", { error: String(error) });
                 }
             }
+            settleReady();
             return cleanup;
         }
         catch (error) {

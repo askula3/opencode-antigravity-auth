@@ -27,6 +27,7 @@ type ResolveHeaderRoutingDecision = (
 let resolveQuotaFallbackHeaderStyle: ResolveQuotaFallbackHeaderStyle | undefined;
 let getHeaderStyleFromUrl: GetHeaderStyleFromUrl | undefined;
 let resolveHeaderRoutingDecision: ResolveHeaderRoutingDecision | undefined;
+let isSubscriptionRequiredError: ((bodyText: string) => boolean) | undefined;
 
 beforeAll(async () => {
   vi.mock("@opencode-ai/plugin", () => ({
@@ -43,7 +44,10 @@ beforeAll(async () => {
   resolveHeaderRoutingDecision = (__testExports as {
     resolveHeaderRoutingDecision?: ResolveHeaderRoutingDecision;
   }).resolveHeaderRoutingDecision;
-});
+  isSubscriptionRequiredError = (__testExports as {
+    isSubscriptionRequiredError?: (bodyText: string) => boolean;
+  }).isSubscriptionRequiredError;
+}, 30_000);
 
 describe("quota fallback direction", () => {
   it("falls back from gemini-cli to antigravity when alternate quota is available", () => {
@@ -187,5 +191,40 @@ describe("header routing decision", () => {
       explicitQuota: false,
       allowQuotaFallback: true,
     });
+  });
+});
+
+describe("isSubscriptionRequiredError", () => {
+  it("detects SUBSCRIPTION_REQUIRED ErrorInfo from cloudaicompanion", () => {
+    const body = JSON.stringify([
+      {
+        error: {
+          code: 403,
+          message: "You do not have a valid license of this product. (#3501)",
+          status: "PERMISSION_DENIED",
+          details: [
+            {
+              "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+              reason: "SUBSCRIPTION_REQUIRED",
+              domain: "cloudaicompanion.googleapis.com",
+            },
+          ],
+        },
+      },
+    ]);
+
+    expect(isSubscriptionRequiredError?.(body)).toBe(true);
+  });
+
+  it("ignores unrelated 403 errors", () => {
+    const body = JSON.stringify({
+      error: {
+        code: 403,
+        message: "VALIDATION_REQUIRED",
+        status: "PERMISSION_DENIED",
+      },
+    });
+
+    expect(isSubscriptionRequiredError?.(body)).toBe(false);
   });
 });

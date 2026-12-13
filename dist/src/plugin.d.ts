@@ -3,6 +3,7 @@ import type { AntigravityTokenExchangeResult } from "./antigravity/oauth.js";
 import { type ModelFamily } from "./plugin/accounts.js";
 import { type AntigravityConfig } from "./plugin/config/index.js";
 import type { PluginContext, PluginResult } from "./plugin/types.js";
+declare function isSubscriptionRequiredError(bodyText: string): boolean;
 export declare function persistAccountPool(results: Array<Extract<AntigravityTokenExchangeResult, {
     type: "success";
 }>>, replaceAll?: boolean): Promise<void>;
@@ -29,6 +30,7 @@ export declare const __testExports: {
     getHeaderStyleFromUrl: typeof getHeaderStyleFromUrl;
     resolveHeaderRoutingDecision: typeof resolveHeaderRoutingDecision;
     resolveQuotaFallbackHeaderStyle: typeof resolveQuotaFallbackHeaderStyle;
+    isSubscriptionRequiredError: typeof isSubscriptionRequiredError;
 };
 export {};
 //# sourceMappingURL=plugin.d.ts.map

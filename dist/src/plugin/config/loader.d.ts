@@ -29,6 +29,8 @@ export declare function loadConfig(directory: string): AntigravityConfig;
 export declare function configExists(path: string): boolean;
 /**
  * Get the default logs directory.
+ * Logs are plugin state, so they live in the data directory instead of the
+ * config directory that OpenCode watches.
  */
 export declare function getDefaultLogsDir(): string;
 export declare function initRuntimeConfig(config: AntigravityConfig): void;

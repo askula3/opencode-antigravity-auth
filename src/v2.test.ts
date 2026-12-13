@@ -124,7 +124,7 @@ function pool() {
   }
 }
 
-async function host(options: { value?: Credential.Value; connection?: boolean; nativeOverride?: boolean; catalog?: Record<string, AvailableModel>; catalogAccounts?: Record<string, string[]>; legacyOverride?: boolean; discoverModels?: boolean } = {}) {
+async function host(options: { value?: Credential.Value; connection?: boolean; nativeOverride?: boolean; catalog?: Record<string, AvailableModel>; catalogAccounts?: Record<string, string[]>; legacyOverride?: boolean; discoverModels?: boolean; directory?: string; workspaceID?: string } = {}) {
   let value = options.value ?? credential()
   let connectionID: string | undefined
   let connected = options.connection !== false
@@ -135,9 +135,11 @@ async function host(options: { value?: Credential.Value; connection?: boolean; n
   const record = { provider, models }
   const storage = new Map<string, unknown>()
   const events = new EventEmitter<{ event: [V2Event] }>()
+  let handledEvents = 0
   if (options.catalog) storage.set("model-catalog", { version: 3, identity: accountPoolIdentity(state.storage?.accounts ?? []), updatedAt: Date.now(), models: options.catalog, accounts: options.catalogAccounts ?? {} })
   let method: OAuthMethod | undefined
   let sdkHook: ((event: AISDKHooks["sdk"]) => Promise<void> | void) | undefined
+  let providerTransform: ((editor: ProviderEditor) => void) | undefined
   let modelTransform: ((editor: ModelEditor) => void) | undefined
   let tool: ToolInfo | undefined
   let accountHandlers: RpcHandlers<typeof AntigravityAccountsRpc> | undefined
@@ -169,12 +171,15 @@ async function host(options: { value?: Credential.Value; connection?: boolean; n
   } as unknown as ModelEditor
   const ctx = {
     options: { discoverModels: options.discoverModels ?? false },
-    location: { directory: "/tmp/antigravity-v2-test" },
+    location: { directory: options.directory ?? "/tmp/antigravity-v2-test", ...(options.workspaceID ? { workspaceID: options.workspaceID } : {}) },
     storage: { get: vi.fn(async (key: string) => storage.get(key)), set: vi.fn(async (key: string, value: unknown) => { storage.set(key, value) }), remove: vi.fn(async (key: string) => { storage.delete(key) }) },
     credential: { activate: vi.fn(async ({ credentialID }: { credentialID: string }) => { connectionID = credentialID }) },
     event: {
       async *subscribe(options?: { signal?: AbortSignal }) {
-        for await (const [event] of on(events, "event", options)) yield event as V2Event
+        for await (const [event] of on(events, "event", options)) {
+          yield event as V2Event
+          handledEvents += 1
+        }
       },
     },
     rpc: { register: async (_definition: typeof AntigravityAccountsRpc, handlers: RpcHandlers<typeof AntigravityAccountsRpc>) => {
@@ -193,7 +198,17 @@ async function host(options: { value?: Credential.Value; connection?: boolean; n
         return registration()
       },
     },
-    provider: { reload: vi.fn(async () => undefined), transform: async (callback: (editor: ProviderEditor) => void) => { callback(providerEditor); return registration() } },
+    provider: {
+      reload: vi.fn(async () => {
+        providerTransform?.(providerEditor)
+        modelTransform?.(modelEditor)
+      }),
+      transform: async (callback: (editor: ProviderEditor) => void) => {
+        providerTransform = callback
+        callback(providerEditor)
+        return registration()
+      },
+    },
     model: {
       reload: vi.fn(async () => {
         // Core rebuilds from source definitions before applying transforms.
@@ -222,14 +237,17 @@ async function host(options: { value?: Credential.Value; connection?: boolean; n
       },
     },
   } as unknown as Plugin.Context
+  const keysBefore = new Set(instanceRegistry()?.keys() ?? [])
   const cleanup = await AntigravityV2Plugin.setup(ctx)
   if (cleanup) cleanups.push(cleanup)
   if (!method || !sdkHook || !tool || !cleanup) throw new Error("Missing V2 registrations")
+  const instanceKey = [...(instanceRegistry()?.keys() ?? [])].find(key => !keysBefore.has(key))
   const hook = sdkHook
   return {
-    models, provider, method, tool, cleanup, disposals, accountHandlers, storage, ctx,
+    models, provider, method, tool, cleanup, disposals, accountHandlers, storage, ctx, instanceKey,
+    handledEvents: () => handledEvents,
     emit: (event: V2Event) => events.emit("event", event),
-    setCredential: (next: Credential.Value, id?: string) => { value = next; connectionID = id },
+    setCredential: (next: Credential.Value, id?: string) => { value = next; connectionID = id; connected = true },
     disconnect: () => { connected = false },
     async sdk(id = "antigravity-gemini-3-flash", settings: Record<string, unknown> = {}) {
       const model = models.get(id)
@@ -244,6 +262,19 @@ async function host(options: { value?: Credential.Value; connection?: boolean; n
       return { sdk: event.sdk as ReturnType<typeof import("@ai-sdk/google")["createGoogleGenerativeAI"]>, preparedFetch }
     },
   }
+}
+
+/** Shared reload registry the plugin keeps on globalThis. */
+function instanceRegistry() {
+  return (globalThis as Record<symbol, Map<string, { fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>; ready: Promise<void> }>>)[Symbol.for("opencode.antigravity.activeInstances")]
+}
+
+/** Minimal Google-format SSE body, the shape the interceptor hands to the SDK. */
+function googleStream(text: string) {
+  return new Response(`data: ${JSON.stringify({
+    candidates: [{ index: 0, content: { role: "model", parts: [{ text }] }, finishReason: "STOP" }],
+    usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 4, totalTokenCount: 7 },
+  })}\n\n`, { headers: { "content-type": "text/event-stream" } })
 }
 
 function mockNetwork() {
@@ -605,6 +636,146 @@ describe("OpenCode V2 adapter", () => {
     await expect(stream(sdk)).rejects.toThrow("disposed")
     expect(state.recovery).not.toHaveBeenCalled()
     expect(state.updater).not.toHaveBeenCalled()
+  })
+
+  it("forwards requests from previous session's sdk instance when plugin is reloaded in the same location", async () => {
+    mockNetwork()
+    const adapter1 = await host({ directory: "/tmp/project-a" })
+    const { sdk: oldSdk } = await adapter1.sdk()
+    await stream(oldSdk)
+
+    // Unrelated instance in project-b starts
+    const adapterB = await host({ directory: "/tmp/project-b" })
+
+    // Reload in project-a: new instance starts, old cleans up
+    const adapter1Reloaded = await host({ directory: "/tmp/project-a" })
+    await adapter1.cleanup()
+
+    // Subsequent request using oldSdk routes to project-a's reloaded instance, not project-b
+    const parts = await stream(oldSdk)
+    expect(parts.some(part => part.type === "text-delta" && part.delta.includes("Hello from Antigravity"))).toBe(true)
+
+    // Project-b cleans up with no replacement; requests from project-b reject as disposed
+    const { sdk: sdkB } = await adapterB.sdk()
+    await adapterB.cleanup()
+    await expect(stream(sdkB)).rejects.toThrow("disposed")
+  })
+
+  it("shares the active instance through the global registry so a reloaded module can find it", async () => {
+    mockNetwork()
+    const adapter1 = await host({ directory: "/tmp/cross-eval" })
+    const { sdk: oldSdk } = await adapter1.sdk()
+
+    // A second evaluation of the module registers its instance for the same location
+    const adapter2 = await host({ directory: "/tmp/cross-eval" })
+    await adapter1.cleanup()
+
+    const registry = instanceRegistry()
+    expect(registry).toBeInstanceOf(Map)
+    expect(registry?.size).toBeGreaterThan(0)
+
+    const parts = await stream(oldSdk)
+    expect(parts.some(part => part.type === "text-delta" && part.delta.includes("Hello from Antigravity"))).toBe(true)
+    expect(adapter2).toBeDefined()
+  })
+
+  it("keeps same-directory workspaces from forwarding into each other", async () => {
+    mockNetwork()
+    const adapterA = await host({ directory: "/tmp/shared-dir", workspaceID: "ws-a" })
+    const { sdk } = await adapterA.sdk()
+    await stream(sdk)
+
+    // A different workspace rooted at the same directory must not become ws-a's replacement
+    const adapterB = await host({ directory: "/tmp/shared-dir", workspaceID: "ws-b" })
+    await adapterA.cleanup()
+
+    await expect(stream(sdk)).rejects.toThrow("disposed")
+    expect(adapterB).toBeDefined()
+  })
+
+  it("waits for the replacement instance to finish setup before forwarding", async () => {
+    mockNetwork()
+    const adapter = await host({ directory: "/tmp/ready-gate" })
+    const { sdk } = await adapter.sdk()
+    if (!adapter.instanceKey) throw new Error("Missing registry entry")
+    await adapter.cleanup()
+
+    let release!: () => void
+    const ready = new Promise<void>(resolve => { release = resolve })
+    const forwarded = vi.fn(async () => googleStream("From stub"))
+    instanceRegistry()?.set(adapter.instanceKey, { fetch: forwarded, ready })
+
+    const request = stream(sdk)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(forwarded).not.toHaveBeenCalled()
+
+    release()
+    const parts = await request
+    expect(forwarded).toHaveBeenCalledOnce()
+    expect(parts.some(part => part.type === "text-delta" && part.delta.includes("From stub"))).toBe(true)
+  })
+
+  it("bounds the wait when the replacement never finishes setup", async () => {
+    mockNetwork()
+    const adapter = await host({ directory: "/tmp/stalled-setup" })
+    const { sdk } = await adapter.sdk()
+    if (!adapter.instanceKey) throw new Error("Missing registry entry")
+    await adapter.cleanup()
+
+    const forwarded = vi.fn(async () => googleStream("Should not run"))
+    instanceRegistry()?.set(adapter.instanceKey, { fetch: forwarded, ready: new Promise<void>(() => undefined) })
+
+    vi.useFakeTimers()
+    try {
+      const request = stream(sdk)
+      const settled = expect(request).rejects.toThrow(/did not finish starting/)
+      await vi.advanceTimersByTimeAsync(120_000)
+      await settled
+      expect(forwarded).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("stops waiting for setup when the caller aborts", async () => {
+    mockNetwork()
+    const adapter = await host({ directory: "/tmp/aborted-wait" })
+    const { sdk } = await adapter.sdk()
+    if (!adapter.instanceKey) throw new Error("Missing registry entry")
+    await adapter.cleanup()
+
+    const forwarded = vi.fn(async () => googleStream("Should not run"))
+    instanceRegistry()?.set(adapter.instanceKey, { fetch: forwarded, ready: new Promise<void>(() => undefined) })
+
+    const controller = new AbortController()
+    const addEventListener = vi.spyOn(controller.signal, "addEventListener")
+    const request = stream(sdk, "antigravity-gemini-3-flash", controller.signal)
+    const settled = expect(request).rejects.toThrow("cancelled")
+
+    // Abort only once the wait registered its listener, so this covers the
+    // in-flight path rather than the already-aborted short circuit. Without the
+    // listener the wait can only fail later with the timeout message.
+    await vi.waitFor(() => expect(addEventListener.mock.calls.some(call => call[0] === "abort")).toBe(true))
+    controller.abort(new Error("cancelled"))
+
+    await settled
+    expect(forwarded).not.toHaveBeenCalled()
+  })
+
+  it("rejects instead of forwarding into a replacement whose setup failed", async () => {
+    mockNetwork()
+    const adapter = await host({ directory: "/tmp/failed-setup" })
+    const { sdk } = await adapter.sdk()
+    if (!adapter.instanceKey) throw new Error("Missing registry entry")
+    await adapter.cleanup()
+
+    const failure = Promise.reject(new Error("setup failed"))
+    failure.catch(() => undefined)
+    const forwarded = vi.fn(async () => googleStream("Should not run"))
+    instanceRegistry()?.set(adapter.instanceKey, { fetch: forwarded, ready: failure })
+
+    await expect(stream(sdk)).rejects.toThrow("disposed")
+    expect(forwarded).not.toHaveBeenCalled()
   })
 
   it("retains cancellation through the prepared wrapper and aborts in-flight requests on cleanup", async () => {
@@ -974,6 +1145,340 @@ describe("independent integration edge cases", () => {
     adapter.setCredential(result, "first-native")
     const { sdk } = await adapter.sdk()
     await expect(stream(sdk)).resolves.toContainEqual(expect.objectContaining({ type: "text-delta" }))
+  })
+
+  it("discovers available models during first native OAuth login without restarting or duplicating discovery", async () => {
+    const realStorage = await import("./plugin/storage.ts")
+    state.storage = null
+    let catalogCalls = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({ access_token: "fresh", refresh_token: "rotated-after-connect", expires_in: 3600 })
+      }
+      if (url.endsWith(":fetchAvailableModels")) {
+        catalogCalls += 1
+        return Response.json({
+          models: {
+            "gemini-4-argon-high": { displayName: "Gemini 4 Argon (High)", maxTokens: 1048576, maxOutputTokens: 65536 },
+          },
+        })
+      }
+      return Response.json({ buckets: [] })
+    })
+    const adapter = await host({ connection: false, discoverModels: true })
+    expect(adapter.provider.activation).toBe("auto")
+    expect(adapter.models.has("antigravity-gemini-3-flash")).toBe(true)
+    expect(adapter.models.has("antigravity-gemini-4-argon-high")).toBe(false)
+
+    const authorization = await adapter.method.authorize({ manual: true, projectId: "project" })
+    if (authorization.mode !== "code") throw new Error("Expected manual auth")
+    const result = await authorization.callback("first-login-code")
+
+    expect(catalogCalls).toBe(1)
+    expect(adapter.provider.activation).toBe("enabled")
+    expect(adapter.models.has("antigravity-gemini-4-argon-high")).toBe(true)
+    expect(adapter.models.has("antigravity-gemini-3-flash")).toBe(false)
+    expect(result.refresh).toContain("rotated-after-connect")
+    expect((await realStorage.loadAccounts())?.accounts[0]?.refreshToken).toBe("rotated-after-connect")
+
+    adapter.setCredential(result, "first-native")
+    adapter.emit({ type: "credential.updated", id: "event-after-connect", created: Date.now(), data: {} } as V2Event)
+    await vi.waitFor(() => expect(adapter.handledEvents()).toBe(1))
+    expect(adapter.ctx.model.reload).toHaveBeenCalledTimes(1)
+    expect(adapter.models.get("gemini-native-only")?.enabled).toBe(false)
+    expect(catalogCalls).toBe(1)
+  })
+
+  it("keeps fallback models and rotated tokens when discovery fails during first native OAuth login", async () => {
+    const realStorage = await import("./plugin/storage.ts")
+    state.storage = null
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({ access_token: "fresh", refresh_token: "rotated-on-503", expires_in: 3600 })
+      }
+      if (url.endsWith(":fetchAvailableModels")) {
+        return Response.json({ error: "temporary outage" }, { status: 503 })
+      }
+      return Response.json({ buckets: [] })
+    })
+    const adapter = await host({ connection: false, discoverModels: true })
+    const authorization = await adapter.method.authorize({ manual: true, projectId: "project" })
+    if (authorization.mode !== "code") throw new Error("Expected manual auth")
+    const result = await authorization.callback("first-login-code")
+
+    expect(result.type).toBe("oauth")
+    expect(result.refresh).toContain("rotated-on-503")
+    expect((await realStorage.loadAccounts())?.accounts[0]?.refreshToken).toBe("rotated-on-503")
+    expect(adapter.provider.activation).toBe("enabled")
+    expect(adapter.models.has("antigravity-gemini-3-flash")).toBe(true)
+  })
+
+  it("discovers models automatically when an external Antigravity credential becomes active", async () => {
+    state.storage = null
+    let catalogCalls = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({ access_token: "fresh", expires_in: 3600 })
+      }
+      if (url.endsWith(":fetchAvailableModels")) {
+        catalogCalls += 1
+        return Response.json({
+          models: {
+            "gemini-4-argon-high": { displayName: "Gemini 4 Argon (High)", maxTokens: 1048576, maxOutputTokens: 65536 },
+          },
+        })
+      }
+      return Response.json({ buckets: [] })
+    })
+    const adapter = await host({ connection: false, discoverModels: true })
+    expect(adapter.models.has("antigravity-gemini-4-argon-high")).toBe(false)
+
+    state.storage = pool()
+    adapter.setCredential(credential(), "external-native")
+    adapter.emit({ type: "credential.updated", id: "event-external-login", created: Date.now(), data: {} } as V2Event)
+
+    await vi.waitFor(() => expect(adapter.models.has("antigravity-gemini-4-argon-high")).toBe(true))
+    expect(catalogCalls).toBe(1)
+    expect(adapter.provider.activation).toBe("enabled")
+    expect(adapter.models.get("gemini-native-only")?.enabled).toBe(false)
+    expect(adapter.models.has("antigravity-gemini-3-flash")).toBe(false)
+  })
+
+  it("clears stale pool eligibility when replacement discovery fails, while preserving a matching catalog on transient failure", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) return Response.json({ access_token: "fresh", expires_in: 3600 })
+      if (url.endsWith(":fetchAvailableModels")) return Response.json({ error: "temporary outage" }, { status: 503 })
+      if (url.endsWith(":retrieveUserQuota")) return Response.json({ buckets: [] })
+      return new Response(`data: ${JSON.stringify({ response: { candidates: [{ index: 0, content: { role: "model", parts: [{ text: "Hello from fallback" }] }, finishReason: "STOP" }] } })}\n\n`, { headers: { "content-type": "text/event-stream" } })
+    })
+
+    const accountAID = accountID(state.storage!.accounts[0]!)
+    const preserved = await host({
+      connection: false,
+      discoverModels: true,
+      catalog: { "gemini-4-argon-high": {} },
+      catalogAccounts: { "antigravity-gemini-4-argon-high": [accountAID] },
+    })
+    const context = { signal: new AbortController().signal, error: () => { throw new Error("Unexpected RPC error") } }
+    await preserved.accountHandlers!.update({ id: accountAID, action: "select" }, context)
+    expect(preserved.models.has("antigravity-gemini-4-argon-high")).toBe(true)
+
+    const replaced = await host({
+      connection: false,
+      discoverModels: true,
+      catalog: { "gemini-3-flash": {}, "gemini-4-argon-high": {} },
+      catalogAccounts: { "antigravity-gemini-3-flash": [accountAID], "antigravity-gemini-4-argon-high": [accountAID] },
+    })
+    state.storage = {
+      version: 4,
+      accounts: [{ refreshToken: "account-b", projectId: "project", email: "b@example.test", enabled: true, addedAt: 2, lastUsed: 2 }],
+      activeIndex: 0,
+    }
+    replaced.setCredential(credential("account-b|project"), "native-b")
+    replaced.emit({ type: "credential.updated", id: "event-replace-pool", created: Date.now(), data: {} } as V2Event)
+
+    await vi.waitFor(() => expect(replaced.handledEvents()).toBe(1))
+    expect(replaced.models.has("antigravity-gemini-4-argon-high")).toBe(false)
+    expect(replaced.models.has("antigravity-gemini-3-flash")).toBe(true)
+    const { sdk } = await replaced.sdk("antigravity-gemini-3-flash")
+    await expect(stream(sdk, "antigravity-gemini-3-flash")).resolves.toContainEqual(expect.objectContaining({ type: "text-delta" }))
+  })
+
+  it("retains OAuth credentials and retries failed provider publication on subsequent credential events", async () => {
+    const realStorage = await import("./plugin/storage.ts")
+    state.storage = null
+    let catalogCalls = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({ access_token: "fresh", refresh_token: "rotated-reload-retry", expires_in: 3600 })
+      }
+      if (url.endsWith(":fetchAvailableModels")) {
+        catalogCalls += 1
+        return Response.json({
+          models: {
+            "gemini-4-argon-high": { displayName: "Gemini 4 Argon (High)", maxTokens: 1048576, maxOutputTokens: 65536 },
+          },
+        })
+      }
+      return Response.json({ buckets: [] })
+    })
+
+    const adapter = await host({ connection: false, discoverModels: true })
+    vi.mocked(adapter.ctx.provider.reload)
+      .mockRejectedValueOnce(new Error("Temporary provider reload outage 1"))
+      .mockRejectedValueOnce(new Error("Temporary provider reload outage 2"))
+
+    const authorization = await adapter.method.authorize({ manual: true, projectId: "project" })
+    if (authorization.mode !== "code") throw new Error("Expected manual auth")
+    const result = await authorization.callback("first-login-code")
+
+    expect(result.type).toBe("oauth")
+    expect(result.refresh).toContain("rotated-reload-retry")
+    expect((await realStorage.loadAccounts())?.accounts[0]?.refreshToken).toBe("rotated-reload-retry")
+    expect(adapter.models.has("antigravity-gemini-4-argon-high")).toBe(false)
+    expect(catalogCalls).toBe(1)
+
+    adapter.setCredential(result, "first-native")
+    adapter.emit({ type: "credential.updated", id: "event-retry-reload", created: Date.now(), data: {} } as V2Event)
+    await vi.waitFor(() => expect(adapter.handledEvents()).toBe(1))
+
+    expect(adapter.ctx.provider.reload).toHaveBeenCalledTimes(3)
+    expect(adapter.models.has("antigravity-gemini-4-argon-high")).toBe(true)
+    expect(catalogCalls).toBe(1)
+  })
+
+  it("does not abort in-flight google_search requests when retrying missing catalog discovery", async () => {
+    let searchStarted!: () => void
+    const started = new Promise<void>(resolve => { searchStarted = resolve })
+    let releaseSearch!: () => void
+    const gate = new Promise<void>(resolve => { releaseSearch = resolve })
+    let catalogCalls = 0
+    let searchAborted = false
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({ access_token: "fresh", expires_in: 3600 })
+      }
+      if (url.endsWith(":fetchAvailableModels")) {
+        if (++catalogCalls === 1) return Response.json({ error: "initial outage" }, { status: 503 })
+        return Response.json({ models: { "gemini-4-argon-high": {} } })
+      }
+      if (url.endsWith(":retrieveUserQuota")) return Response.json({ buckets: [] })
+      if (url.includes(":generateContent")) {
+        const signal = init?.signal
+        signal?.addEventListener("abort", () => { searchAborted = true }, { once: true })
+        searchStarted()
+        await gate
+        if (signal?.aborted) throw signal.reason
+        return Response.json({ response: { candidates: [{ content: { parts: [{ text: "Search stayed alive" }] } }] } })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+
+    const adapter = await host({ discoverModels: true })
+    expect(catalogCalls).toBe(1)
+    expect(adapter.models.has("antigravity-gemini-4-argon-high")).toBe(false)
+
+    const searchPromise = adapter.tool.execute({ query: "keep alive" }, { signal: new AbortController().signal } as ToolContext)
+    await started
+
+    try {
+      adapter.emit({ type: "credential.updated", id: "event-catalog-only-retry", created: Date.now(), data: {} } as V2Event)
+      await vi.waitFor(() => expect(adapter.handledEvents()).toBe(1))
+      expect(catalogCalls).toBe(2)
+      expect(adapter.models.has("antigravity-gemini-4-argon-high")).toBe(true)
+      expect(searchAborted).toBe(false)
+    } finally {
+      releaseSearch()
+    }
+
+    await expect(searchPromise).resolves.toMatchObject({ content: expect.stringContaining("Search stayed alive") })
+  })
+
+  it("invalidates a stale cached catalog when the account pool changes even with discoverModels disabled", async () => {
+    const fetchMock = mockNetwork()
+    const accountAID = accountID(state.storage!.accounts[0]!)
+    const preserved = await host({
+      discoverModels: false,
+      catalog: { "gemini-4-argon-high": {} },
+      catalogAccounts: { "antigravity-gemini-4-argon-high": [accountAID] },
+    })
+
+    preserved.emit({ type: "credential.updated", id: "event-same-pool", created: Date.now(), data: {} } as V2Event)
+    await vi.waitFor(() => expect(preserved.handledEvents()).toBe(1))
+    expect(preserved.models.has("antigravity-gemini-4-argon-high")).toBe(true)
+
+    const replaced = await host({
+      discoverModels: false,
+      catalog: { "gemini-3-flash": {}, "gemini-4-argon-high": {} },
+      catalogAccounts: { "antigravity-gemini-3-flash": [accountAID], "antigravity-gemini-4-argon-high": [accountAID] },
+    })
+    state.storage = {
+      version: 4,
+      accounts: [{ refreshToken: "account-b", projectId: "project", email: "b@example.test", enabled: true, addedAt: 2, lastUsed: 2 }],
+      activeIndex: 0,
+    }
+    replaced.setCredential(credential("account-b|project"), "native-b")
+    replaced.emit({ type: "credential.updated", id: "event-replaced-no-discovery", created: Date.now(), data: {} } as V2Event)
+
+    await vi.waitFor(() => expect(replaced.handledEvents()).toBe(1))
+    expect(replaced.models.has("antigravity-gemini-4-argon-high")).toBe(false)
+    expect(replaced.models.has("antigravity-gemini-3-flash")).toBe(true)
+    expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith(":fetchAvailableModels"))).toBe(false)
+    const { sdk } = await replaced.sdk("antigravity-gemini-3-flash")
+    await expect(stream(sdk, "antigravity-gemini-3-flash")).resolves.toContainEqual(expect.objectContaining({ type: "text-delta" }))
+  })
+
+  it("still aborts a replaced pool's in-flight google_search even after a catalog-only retry discarded a mismatched pool", async () => {
+    let searchStarted!: () => void
+    const started = new Promise<void>(resolve => { searchStarted = resolve })
+    let retryStarted!: () => void
+    const retrying = new Promise<void>(resolve => { retryStarted = resolve })
+    let releaseRetry!: () => void
+    const retryGate = new Promise<void>(resolve => { releaseRetry = resolve })
+    let catalogCalls = 0
+    let searchAborted = false
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({ access_token: "fresh", expires_in: 3600 })
+      }
+      if (url.endsWith(":fetchAvailableModels")) {
+        catalogCalls += 1
+        if (catalogCalls === 1) return Response.json({ error: "initial outage" }, { status: 503 })
+        if (catalogCalls === 2) {
+          retryStarted()
+          await retryGate
+        }
+        return Response.json({ models: { "gemini-4-argon-high": {} } })
+      }
+      if (url.endsWith(":retrieveUserQuota")) return Response.json({ buckets: [] })
+      if (url.includes(":generateContent")) {
+        return new Promise((_resolve, reject) => {
+          const signal = init?.signal
+          if (signal?.aborted) {
+            searchAborted = true
+            reject(signal.reason)
+            return
+          }
+          signal?.addEventListener("abort", () => {
+            searchAborted = true
+            reject(signal.reason)
+          }, { once: true })
+          searchStarted()
+        })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+
+    const adapter = await host({ discoverModels: true })
+    const searchPromise = adapter.tool.execute({ query: "pool A search" }, { signal: new AbortController().signal } as ToolContext)
+    await started
+
+    adapter.emit({ type: "credential.updated", id: "event-retry-pool-a", created: Date.now(), data: {} } as V2Event)
+    await retrying
+    state.storage = {
+      version: 4,
+      accounts: [{ refreshToken: "account-b", projectId: "project", email: "b@example.test", enabled: true, addedAt: 2, lastUsed: 2 }],
+      activeIndex: 0,
+    }
+    releaseRetry()
+    await vi.waitFor(() => expect(adapter.handledEvents()).toBe(1))
+    expect(searchAborted).toBe(false)
+
+    adapter.setCredential(credential("account-b|project"), "native-b")
+    adapter.emit({ type: "credential.updated", id: "event-pool-b", created: Date.now(), data: {} } as V2Event)
+    await expect(searchPromise).resolves.toMatchObject({ content: expect.stringContaining("Antigravity accounts changed") })
+    expect(searchAborted).toBe(true)
+    await vi.waitFor(() => expect(adapter.handledEvents()).toBe(2))
+    expect(adapter.models.has("antigravity-gemini-4-argon-high")).toBe(true)
   })
 
   it("retains a discovery rotation when the account is disabled while catalog I/O is pending", async () => {

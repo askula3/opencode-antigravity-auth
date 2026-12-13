@@ -44,14 +44,34 @@ function wait(ms) {
         setTimeout(resolve, ms);
     });
 }
-async function fetchWithTimeout(url, options, timeoutMs) {
+/**
+ * Executes a fetch request and reads its response body under a single deadline.
+ */
+async function fetchWithDeadline(url, options, readBody, timeoutMs) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    let onAbort;
+    const abortPromise = new Promise((_resolve, reject) => {
+        onAbort = () => reject(controller.signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+        if (controller.signal.aborted) {
+            onAbort();
+            return;
+        }
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+    });
+    const timeout = setTimeout(() => controller.abort(new DOMException(`Project request timed out after ${timeoutMs}ms`, "TimeoutError")), timeoutMs);
+    const task = (async () => {
+        const response = await fetch(url, { ...options, signal: controller.signal });
+        return await readBody(response);
+    })();
+    void task.catch(() => undefined);
+    void abortPromise.catch(() => undefined);
     try {
-        return await fetch(url, { ...options, signal: controller.signal });
+        return await Promise.race([task, abortPromise]);
     }
     finally {
         clearTimeout(timeout);
+        if (onAbort)
+            controller.signal.removeEventListener("abort", onAbort);
     }
 }
 /**
@@ -92,7 +112,7 @@ export function invalidateProjectContextCache(refresh) {
  */
 export async function loadManagedProject(accessToken) {
     try {
-        const response = await fetchWithTimeout(`${ANTIGRAVITY_ENDPOINT}/v1internal:loadCodeAssist`, {
+        return await fetchWithDeadline(`${ANTIGRAVITY_ENDPOINT}/v1internal:loadCodeAssist`, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
@@ -100,12 +120,14 @@ export async function loadManagedProject(accessToken) {
                 "User-Agent": getAntigravityUserAgent(),
             },
             body: JSON.stringify({ metadata: LOAD_CODE_ASSIST_METADATA }),
+        }, async (response) => {
+            if (!response.ok) {
+                log.debug("loadCodeAssist failed", { endpoint: ANTIGRAVITY_ENDPOINT, status: response.status });
+                await response.body?.cancel().catch(() => undefined);
+                return null;
+            }
+            return (await response.json());
         }, LOAD_TIMEOUT_MS);
-        if (!response.ok) {
-            log.debug("loadCodeAssist failed", { endpoint: ANTIGRAVITY_ENDPOINT, status: response.status });
-            return null;
-        }
-        return (await response.json());
     }
     catch (error) {
         log.debug("Failed to load managed project", { endpoint: ANTIGRAVITY_ENDPOINT, error: String(error) });
@@ -122,7 +144,7 @@ export async function onboardManagedProject(accessToken, tierId, projectId, atte
     };
     for (let attempt = 0; attempt < attempts; attempt += 1) {
         try {
-            const response = await fetchWithTimeout(`${ANTIGRAVITY_ENDPOINT}/v1internal:onboardUser`, {
+            const outcome = await fetchWithDeadline(`${ANTIGRAVITY_ENDPOINT}/v1internal:onboardUser`, {
                 method: "POST",
                 headers: {
                     Accept: "*/*",
@@ -132,14 +154,19 @@ export async function onboardManagedProject(accessToken, tierId, projectId, atte
                     "X-Goog-Api-Client": ANTIGRAVITY_GOOG_API_CLIENT,
                 },
                 body: JSON.stringify(requestBody),
+            }, async (response) => {
+                if (!response.ok) {
+                    log.debug("onboardUser failed", { endpoint: ANTIGRAVITY_ENDPOINT, status: response.status });
+                    await response.body?.cancel().catch(() => undefined);
+                    return { stop: true };
+                }
+                return { stop: false, payload: (await response.json()) };
             }, ONBOARD_TIMEOUT_MS);
-            if (!response.ok) {
-                log.debug("onboardUser failed", { endpoint: ANTIGRAVITY_ENDPOINT, status: response.status });
+            if (outcome.stop) {
                 return undefined;
             }
-            const payload = (await response.json());
-            if (payload.done) {
-                return extractProjectId(payload.response?.cloudaicompanionProject) ?? projectId;
+            if (outcome.payload.done) {
+                return extractProjectId(outcome.payload.response?.cloudaicompanionProject) ?? projectId;
             }
         }
         catch (error) {

@@ -86,6 +86,7 @@ const TIER_REGEX = /-(minimal|low|medium|high|xhigh)$/;
 const QUOTA_PREFIX_REGEX = /^antigravity-/i;
 const GEMINI_3_PRO_REGEX = /^gemini-3(?:\.\d+)?-pro/i;
 const GEMINI_3_FLASH_REGEX = /^gemini-3(?:\.\d+)?-flash/i;
+const GEMINI_4_PLUS_REGEX = /(?:^|-)gemini-(?:[4-9]|\d{2,})(?:[.-]|$)/i;
 // ANTIGRAVITY_ONLY_MODELS removed - all models now default to antigravity
 /**
  * Image generation models - always route to Antigravity.
@@ -153,6 +154,9 @@ function isGemini3ProModel(model) {
 function isGemini3FlashModel(model) {
     return GEMINI_3_FLASH_REGEX.test(model);
 }
+function isGemini4PlusModel(model) {
+    return GEMINI_4_PLUS_REGEX.test(model);
+}
 /**
  * True for advertised model IDs whose tier-like suffix must not be stripped.
  * Accepts names with or without the "antigravity-" quota prefix.
@@ -185,8 +189,9 @@ export function resolveModelWithTier(requestedModel, options = {}) {
     const modelWithoutQuota = requestedModel.replace(QUOTA_PREFIX_REGEX, "");
     const isAdvertisedTierId = isAdvertisedTierSuffixModel(modelWithoutQuota);
     const tier = extractThinkingTierFromModel(modelWithoutQuota);
-    // Advertised IDs keep their suffix; it still selects the thinking level below.
-    const baseName = tier && !isAdvertisedTierId ? modelWithoutQuota.replace(TIER_REGEX, "") : modelWithoutQuota;
+    // Advertised IDs and suffixed Gemini 4+ IDs keep their suffix; it still selects the thinking level below.
+    const keepSuffix = isAdvertisedTierId || (isGemini4PlusModel(modelWithoutQuota) && Boolean(tier));
+    const baseName = tier && !keepSuffix ? modelWithoutQuota.replace(TIER_REGEX, "") : modelWithoutQuota;
     const isImageModel = IMAGE_GENERATION_MODELS.test(modelWithoutQuota);
     const isClaudeModel = modelWithoutQuota.toLowerCase().includes("claude");
     // All models default to Antigravity quota unless cli_first is enabled
@@ -366,6 +371,10 @@ export function resolveModelWithVariant(requestedModel, variantConfig) {
     }
     const budget = variantConfig.thinkingBudget;
     const isThinkingLevelGemini = isGeminiThinkingLevelModel(base.actualModel);
+    // A Gemini 4+ level suffix is part of the selected backend ID; a legacy budget does not override it.
+    if (isGemini4PlusModel(base.actualModel) && TIER_REGEX.test(base.actualModel) && base.thinkingLevel) {
+        return base;
+    }
     if (isThinkingLevelGemini) {
         const level = budgetToGemini3Level(budget);
         const isAntigravityGemini3Pro = base.quotaPreference === "antigravity" &&

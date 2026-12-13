@@ -120,6 +120,22 @@ function isRateLimitedForFamily(account, family, model) {
     const cliIsLimited = isRateLimitedForHeaderStyle(account, family, "gemini-cli", model);
     return antigravityIsLimited && cliIsLimited;
 }
+function getPoolWaitTimeMs(account, family, headerStyle, model) {
+    const now = nowMs();
+    const baseKey = getQuotaKey(family, headerStyle);
+    const baseReset = account.rateLimitResetTimes[baseKey];
+    const modelKey = model ? getQuotaKey(family, headerStyle, model) : null;
+    const modelReset = modelKey && modelKey !== baseKey ? account.rateLimitResetTimes[modelKey] : undefined;
+    let maxWait;
+    if (baseReset !== undefined) {
+        maxWait = Math.max(0, baseReset - now);
+    }
+    if (modelReset !== undefined) {
+        const modelWait = Math.max(0, modelReset - now);
+        maxWait = maxWait !== undefined ? Math.max(maxWait, modelWait) : modelWait;
+    }
+    return maxWait;
+}
 function isRateLimitedForHeaderStyle(account, family, headerStyle, model) {
     clearExpiredRateLimits(account);
     if (family === "claude") {
@@ -415,7 +431,7 @@ export class AccountManager {
                     index: acc.index,
                     lastUsed: acc.lastUsed,
                     healthScore: healthTracker.getScore(acc.index),
-                    isRateLimited: isRateLimitedForFamily(acc, family, model) ||
+                    isRateLimited: isRateLimitedForHeaderStyle(acc, family, headerStyle, model) ||
                         isOverSoftQuotaThreshold(acc, family, softQuotaThresholdPercent, softQuotaCacheTtlMs, model),
                     isCoolingDown: this.isAccountCoolingDown(acc),
                 };
@@ -770,18 +786,15 @@ export class AccountManager {
                     waitTimes.push(Math.max(0, t - nowMs()));
             }
             else if (strict && headerStyle) {
-                const key = getQuotaKey(family, headerStyle, model);
-                const t = a.rateLimitResetTimes[key];
-                if (t !== undefined)
-                    waitTimes.push(Math.max(0, t - nowMs()));
+                const wait = getPoolWaitTimeMs(a, family, headerStyle, model);
+                if (wait !== undefined)
+                    waitTimes.push(wait);
             }
             else {
                 // For Gemini, account becomes available when EITHER pool expires for this model/family
-                const antigravityKey = getQuotaKey(family, "antigravity", model);
-                const cliKey = getQuotaKey(family, "gemini-cli", model);
-                const t1 = a.rateLimitResetTimes[antigravityKey];
-                const t2 = a.rateLimitResetTimes[cliKey];
-                const accountWait = Math.min(t1 !== undefined ? Math.max(0, t1 - nowMs()) : Infinity, t2 !== undefined ? Math.max(0, t2 - nowMs()) : Infinity);
+                const t1 = getPoolWaitTimeMs(a, family, "antigravity", model);
+                const t2 = getPoolWaitTimeMs(a, family, "gemini-cli", model);
+                const accountWait = Math.min(t1 ?? Infinity, t2 ?? Infinity);
                 if (accountWait !== Infinity)
                     waitTimes.push(accountWait);
             }

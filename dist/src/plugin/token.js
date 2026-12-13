@@ -96,6 +96,40 @@ export async function refreshAccessToken(auth, client, providerId) {
             refreshToken: parseRefreshParts(refreshed.refresh).refreshToken,
         }) };
 }
+const TOKEN_REFRESH_TIMEOUT_MS = 15_000;
+/**
+ * Executes an OAuth token request and reads its response body under a single deadline.
+ */
+async function fetchTokenWithDeadline(url, options, readBody, timeoutMs = TOKEN_REFRESH_TIMEOUT_MS) {
+    const controller = new AbortController();
+    let onAbort;
+    const abortPromise = new Promise((_resolve, reject) => {
+        onAbort = () => reject(controller.signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+        if (controller.signal.aborted) {
+            onAbort();
+            return;
+        }
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+    });
+    const timeout = setTimeout(() => controller.abort(new DOMException(`Token refresh timed out after ${timeoutMs}ms`, "TimeoutError")), timeoutMs);
+    const task = (async () => {
+        const response = await fetch(url, { ...options, signal: controller.signal });
+        return await readBody(response);
+    })();
+    void task.catch(() => undefined);
+    void abortPromise.catch(() => undefined);
+    try {
+        return await Promise.race([task, abortPromise]);
+    }
+    finally {
+        clearTimeout(timeout);
+        if (onAbort)
+            controller.signal.removeEventListener("abort", onAbort);
+    }
+}
+/**
+ * Exchanges a stored OAuth refresh token for a fresh access token.
+ */
 async function requestAccessToken(auth) {
     const parts = parseRefreshParts(auth.refresh);
     if (!parts.refreshToken) {
@@ -103,7 +137,7 @@ async function requestAccessToken(auth) {
     }
     try {
         const startTime = Date.now();
-        const response = await fetch("https://oauth2.googleapis.com/token", {
+        const outcome = await fetchTokenWithDeadline("https://oauth2.googleapis.com/token", {
             method: "POST",
             headers: {
                 "Content-Type": "application/x-www-form-urlencoded",
@@ -114,20 +148,31 @@ async function requestAccessToken(auth) {
                 client_id: ANTIGRAVITY_CLIENT_ID,
                 client_secret: ANTIGRAVITY_CLIENT_SECRET,
             }),
+        }, async (response) => {
+            if (!response.ok) {
+                let errorText;
+                try {
+                    errorText = await response.text();
+                }
+                catch {
+                    errorText = undefined;
+                }
+                return {
+                    ok: false,
+                    status: response.status,
+                    statusText: response.statusText,
+                    errorText,
+                };
+            }
+            const payload = (await response.json());
+            return { ok: true, payload };
         });
-        if (!response.ok) {
-            let errorText;
-            try {
-                errorText = await response.text();
-            }
-            catch {
-                errorText = undefined;
-            }
-            const { code, description } = parseOAuthErrorPayload(errorText);
-            const details = [code, description ?? errorText].filter(Boolean).join(": ");
-            const baseMessage = `Antigravity token refresh failed (${response.status} ${response.statusText})`;
+        if (!outcome.ok) {
+            const { code, description } = parseOAuthErrorPayload(outcome.errorText);
+            const details = [code, description ?? outcome.errorText].filter(Boolean).join(": ");
+            const baseMessage = `Antigravity token refresh failed (${outcome.status} ${outcome.statusText})`;
             const message = details ? `${baseMessage} - ${details}` : baseMessage;
-            log.warn("Token refresh failed", { status: response.status, code, details });
+            log.warn("Token refresh failed", { status: outcome.status, code, details });
             if (code === "invalid_grant") {
                 log.warn("Google revoked the stored refresh token - reauthentication required");
                 invalidateProjectContextCache(auth.refresh);
@@ -136,12 +181,12 @@ async function requestAccessToken(auth) {
             throw new AntigravityTokenRefreshError({
                 message,
                 code,
-                description: description ?? errorText,
-                status: response.status,
-                statusText: response.statusText,
+                description: description ?? outcome.errorText,
+                status: outcome.status,
+                statusText: outcome.statusText,
             });
         }
-        const payload = (await response.json());
+        const payload = outcome.payload;
         const refreshedParts = {
             refreshToken: payload.refresh_token ?? parts.refreshToken,
             projectId: parts.projectId,

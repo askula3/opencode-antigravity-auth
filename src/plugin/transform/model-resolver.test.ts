@@ -406,4 +406,15 @@ describe("advertised tier-suffix model IDs", () => {
     expect(getModelFamily("gemini-4-neon")).toBe("gemini-pro");
     expect(getModelFamily("gemini-4-carbon")).toBe("gemini-pro");
   });
+
+  it("preserves suffix on unadvertised Gemini 4 IDs and ignores legacy thinkingBudget override", () => {
+    const unadvertised = resolveModelWithTier("gemini-4-xenon-high");
+    expect(unadvertised.actualModel).toBe("gemini-4-xenon-high");
+    expect(unadvertised.thinkingLevel).toBe("high");
+
+    const variant = resolveModelWithVariant("antigravity-gemini-4-neon-xhigh", { thinkingBudget: 4096 });
+    expect(variant.actualModel).toBe("gemini-4-neon-xhigh");
+    expect(variant.thinkingLevel).toBe("xhigh");
+    expect(variant.thinkingBudget).toBeUndefined();
+  });
 });

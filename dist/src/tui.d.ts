@@ -58,6 +58,7 @@ interface AccountMenuContext {
 }
 export declare const AntigravityTuiPlugin: {
     id: string;
+    /** Registers the /antigravity account and quota management TUI command. */
     setup(ctx: AccountMenuContext): void;
 };
 export default AntigravityTuiPlugin;

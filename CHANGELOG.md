@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.2.2] - 2026-12-13
+
+### Changed
+
+- **#609** - Moved mutable plugin state (`antigravity-accounts.json`, `antigravity-signature-cache.json`, and `antigravity-logs/`) from OpenCode's watched config directory (`~/.config/opencode/`) to OpenCode's data directory (`~/.local/share/opencode/antigravity/`), with automatic first-access migration from legacy paths.
+
+### Fixed
+
+- **#623** - Neutralized the OpenCode V2 Code Mode prompt signature (`tools.opencode.session_move`) that triggered deterministic HTTP 429 rejections on Antigravity endpoints.
+- **#612** - Omitted undefined `quota`, `resetTime`, and `updatedAt` properties from account-list RPC responses to prevent HTTP 500 JSON encoding errors in `/antigravity` (`/ag`) on OpenCode 2.2+–2.4+.
+- **#631** - Checked per-`headerStyle` rate limits in hybrid multi-account selection and added an immediate-switch circuit breaker to prevent 0ms spin loops.
+- **#633** - Handled `403 PERMISSION_DENIED` (`SUBSCRIPTION_REQUIRED #3501`) on `gemini-cli` fallback by cooling down `gemini-cli` for 1 hour and falling back to `antigravity` or rotating accounts, and combined base and model-specific cooldowns in `getMinWaitTimeForFamily`.
+- **#632** - Preserved thinking-level suffixes on unadvertised Gemini 4+ model IDs and prevented legacy `thinkingBudget` values from downgrading a suffixed Gemini 4+ model's `thinkingLevel`.
+- **#613** - Forwarded inference requests from disposed OpenCode V2 SDK closures to the active replacement plugin instance after a reload instead of throwing `Antigravity plugin has been disposed`.
+- **#627** - Automatically discovered available models and reloaded the provider after connecting an account via `/connect` or credential events, and hardened token/project/quota network calls with `fetchWithDeadline`.
+
 ## [2.2.1] - 2026-12-10
 
 ### Changed

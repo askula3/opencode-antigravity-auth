@@ -60,6 +60,9 @@ interface FetchAvailableModelEntry extends AvailableModel {
     displayName?: string;
     modelName?: string;
 }
+/**
+ * Checks Antigravity and Gemini CLI quotas and available model catalogs for the supplied accounts.
+ */
 export declare function checkAccountsQuota(accounts: AccountMetadataV3[], client: PluginClient, providerId?: string, options?: {
     includeDisabled?: boolean;
     onAccountUpdated?: (original: AccountMetadataV3, updated: AccountMetadataV3) => Promise<unknown>;

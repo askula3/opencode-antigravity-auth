@@ -858,6 +858,48 @@ describe("AccountManager", () => {
         expect(selected?.index).toBe(1);
       });
 
+      it("skips accounts rate-limited on requested headerStyle even when alternate headerStyle is available", () => {
+        const stored: AccountStorageV4 = {
+          version: 4,
+          accounts: [
+            { refreshToken: "r1", projectId: "p1", addedAt: 1, lastUsed: 1000 },
+            { refreshToken: "r2", projectId: "p2", addedAt: 1, lastUsed: 2000 },
+          ],
+          activeIndex: 1,
+          activeIndexByFamily: { claude: 1, gemini: 1 },
+        };
+
+        const manager = new AccountManager(undefined, stored);
+        const accounts = manager.getAccounts();
+        manager.markRateLimited(accounts[1]!, 60000, "gemini", "antigravity", "antigravity-gemini-3.8-flash-high");
+
+        const selected = manager.getCurrentOrNextForFamily(
+          "gemini",
+          "antigravity-gemini-3.8-flash-high",
+          "hybrid",
+          "antigravity",
+        );
+        expect(selected?.index).toBe(0);
+
+        manager.markRateLimited(accounts[0]!, 60000, "gemini", "antigravity", "antigravity-gemini-3.8-flash-high");
+        expect(
+          manager.getCurrentOrNextForFamily(
+            "gemini",
+            "antigravity-gemini-3.8-flash-high",
+            "hybrid",
+            "antigravity",
+          ),
+        ).toBeNull();
+        expect(
+          manager.getCurrentOrNextForFamily(
+            "gemini",
+            "antigravity-gemini-3.8-flash-high",
+            "hybrid",
+            "gemini-cli",
+          ),
+        ).not.toBeNull();
+      });
+
       it("skips cooling down accounts", () => {
         const stored: AccountStorageV4 = {
           version: 4,
@@ -1213,6 +1255,35 @@ describe("AccountManager", () => {
       ).toBe(30000);
 
       expect(manager.getMinWaitTimeForFamily("gemini", "gemini-3-pro-image")).toBe(0);
+    });
+
+    it("getMinWaitTimeForFamily combines base and model-specific cooldowns per pool", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(0));
+
+      const stored: AccountStorageV4 = {
+        version: 4,
+        accounts: [
+          { refreshToken: "r1", projectId: "p1", addedAt: 1, lastUsed: 0 },
+        ],
+        activeIndex: 0,
+      };
+
+      const manager = new AccountManager(undefined, stored);
+      const account = manager.getCurrentOrNextForFamily("gemini")!;
+
+      // Antigravity has a 30s model-specific cooldown; gemini-cli has a 1h base cooldown
+      manager.markRateLimited(account, 30_000, "gemini", "antigravity", "gemini-3-pro");
+      manager.markRateLimited(account, 3_600_000, "gemini", "gemini-cli");
+
+      expect(manager.getMinWaitTimeForFamily("gemini", "gemini-3-pro")).toBe(30_000);
+      expect(
+        manager.getMinWaitTimeForFamily("gemini", "gemini-3-pro", "gemini-cli", true),
+      ).toBe(3_600_000);
+
+      // Base antigravity cooldown longer than model cooldown uses the later expiry
+      manager.markRateLimited(account, 60_000, "gemini", "antigravity");
+      expect(manager.getMinWaitTimeForFamily("gemini", "gemini-3-pro")).toBe(60_000);
     });
 
     describe("parseRateLimitReason", () => {

@@ -546,6 +546,27 @@ describe("request.ts", () => {
       expect(result.request).toBe("https://example.com/api");
     });
 
+    it("keeps suffixed Gemini 4 thinkingLevel when a legacy thinkingBudget is sent", () => {
+      const result = prepareAntigravityRequest(
+        "https://generativelanguage.googleapis.com/v1beta/models/antigravity-gemini-4-neon-xhigh:streamGenerateContent?alt=sse",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: "hi" }] }],
+            providerOptions: { google: { thinkingConfig: { thinkingBudget: 4096 } } },
+          }),
+        },
+        mockAccessToken,
+        mockProjectId,
+      );
+      const body = JSON.parse(result.init.body as string);
+      expect(body.model).toBe("gemini-4-neon-xhigh");
+      expect(body.request?.generationConfig?.thinkingConfig).toEqual({
+        includeThoughts: true,
+        thinkingLevel: "xhigh",
+      });
+    });
+
     it("returns unchanged request for URLs without model pattern", () => {
       const result = prepareAntigravityRequest(
         "https://generativelanguage.googleapis.com/v1/models",

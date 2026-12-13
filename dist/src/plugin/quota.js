@@ -117,23 +117,59 @@ function aggregateQuota(models, selectable) {
     }
     return { groups, modelCount: totalCount, models: catalog };
 }
-async function fetchWithTimeout(url, options, timeoutMs = FETCH_TIMEOUT_MS) {
+/**
+ * Executes a fetch request and reads its response body under a shared timeout and caller abort signal.
+ */
+async function fetchWithDeadline(url, options, readBody, signal, timeoutMs = FETCH_TIMEOUT_MS) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const forwardAbort = () => {
+        controller.abort(signal?.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+    };
+    if (signal) {
+        if (signal.aborted) {
+            forwardAbort();
+        }
+        else {
+            signal.addEventListener("abort", forwardAbort, { once: true });
+        }
+    }
+    let onControllerAbort;
+    const abortPromise = new Promise((_resolve, reject) => {
+        onControllerAbort = () => reject(controller.signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+        if (controller.signal.aborted) {
+            onControllerAbort();
+            return;
+        }
+        controller.signal.addEventListener("abort", onControllerAbort, { once: true });
+    });
+    const timeout = setTimeout(() => controller.abort(new DOMException(`Quota request timed out after ${timeoutMs}ms`, "TimeoutError")), timeoutMs);
+    const task = (async () => {
+        const response = await fetch(url, { ...options, signal: controller.signal });
+        return await readBody(response);
+    })();
+    void task.catch(() => undefined);
+    void abortPromise.catch(() => undefined);
     try {
-        return await fetch(url, { ...options, signal: controller.signal });
+        return await Promise.race([task, abortPromise]);
     }
     finally {
         clearTimeout(timeout);
+        if (signal)
+            signal.removeEventListener("abort", forwardAbort);
+        if (onControllerAbort)
+            controller.signal.removeEventListener("abort", onControllerAbort);
     }
 }
-async function fetchAvailableModels(accessToken, projectId) {
+/**
+ * Fetches the Antigravity model catalog and per-model quota metadata for an account.
+ */
+async function fetchAvailableModels(accessToken, projectId, signal) {
     // Antigravity quota comes from the same host and Hub User-Agent as content requests.
     const endpoint = ANTIGRAVITY_ENDPOINT;
     const quotaUserAgent = getAntigravityUserAgent();
     const errors = [];
     const body = projectId ? { project: projectId } : {};
-    const response = await fetchWithTimeout(`${endpoint}/v1internal:fetchAvailableModels`, {
+    const result = await fetchWithDeadline(`${endpoint}/v1internal:fetchAvailableModels`, {
         method: "POST",
         headers: {
             Authorization: `Bearer ${accessToken}`,
@@ -141,20 +177,32 @@ async function fetchAvailableModels(accessToken, projectId) {
             "User-Agent": quotaUserAgent,
         },
         body: JSON.stringify(body),
-    });
-    if (response.ok) {
-        return (await response.json());
+    }, async (response) => {
+        if (response.ok) {
+            return { ok: true, data: (await response.json()) };
+        }
+        const message = await response.text().catch((err) => {
+            if (signal?.aborted)
+                throw err;
+            return "";
+        });
+        return { ok: false, status: response.status, message };
+    }, signal);
+    if (result.ok) {
+        return result.data;
     }
-    const message = await response.text().catch(() => "");
-    const snippet = message.trim().slice(0, 200);
-    errors.push(`fetchAvailableModels ${response.status} at ${endpoint}${snippet ? `: ${snippet}` : ""}`);
+    const snippet = result.message.trim().slice(0, 200);
+    errors.push(`fetchAvailableModels ${result.status} at ${endpoint}${snippet ? `: ${snippet}` : ""}`);
     throw new Error(errors.join("; ") || "fetchAvailableModels failed");
 }
-async function fetchGeminiCliQuota(accessToken, projectId) {
+/**
+ * Fetches per-model Gemini CLI quota buckets for an account, returning empty buckets on transient errors.
+ */
+async function fetchGeminiCliQuota(accessToken, projectId, signal) {
     const endpoint = ANTIGRAVITY_ENDPOINT_PROD;
     const body = projectId ? { project: projectId } : {};
     try {
-        const response = await fetchWithTimeout(`${endpoint}/v1internal:retrieveUserQuota`, {
+        return await fetchWithDeadline(`${endpoint}/v1internal:retrieveUserQuota`, {
             method: "POST",
             headers: {
                 ...getRandomizedHeaders("gemini-cli"),
@@ -162,15 +210,18 @@ async function fetchGeminiCliQuota(accessToken, projectId) {
                 "Content-Type": "application/json",
             },
             body: JSON.stringify(body),
-        });
-        if (response.ok) {
-            const data = (await response.json());
-            return data;
-        }
-        // Non-OK response - return empty buckets
-        return { buckets: [] };
+        }, async (response) => {
+            if (response.ok) {
+                return (await response.json());
+            }
+            await response.body?.cancel().catch(() => undefined);
+            return { buckets: [] };
+        }, signal);
     }
-    catch {
+    catch (error) {
+        if (signal?.aborted) {
+            throw signal.reason ?? error;
+        }
         // Network error or timeout - return empty buckets
         return { buckets: [] };
     }
@@ -215,6 +266,9 @@ function applyAccountUpdates(account, auth) {
         updated.managedProjectId !== account.managedProjectId;
     return changed ? updated : undefined;
 }
+/**
+ * Checks Antigravity and Gemini CLI quotas and available model catalogs for the supplied accounts.
+ */
 export async function checkAccountsQuota(accounts, client, providerId = ANTIGRAVITY_PROVIDER_ID, options = {}) {
     const results = [];
     logQuotaFetch("start", accounts.length);
@@ -251,10 +305,16 @@ export async function checkAccountsQuota(accounts, client, providerId = ANTIGRAV
             let geminiCliQuotaResult;
             // Fetch both Antigravity and Gemini CLI quotas in parallel
             const [antigravityResponse, geminiCliResponse] = await Promise.all([
-                fetchAvailableModels(auth.access ?? "", projectContext.effectiveProjectId)
-                    .catch((error) => ({ models: undefined })),
-                fetchGeminiCliQuota(auth.access ?? "", projectContext.effectiveProjectId),
+                fetchAvailableModels(auth.access ?? "", projectContext.effectiveProjectId, options.signal)
+                    .catch((error) => {
+                    if (options.signal?.aborted) {
+                        throw options.signal.reason ?? error;
+                    }
+                    return { models: undefined };
+                }),
+                fetchGeminiCliQuota(auth.access ?? "", projectContext.effectiveProjectId, options.signal),
             ]);
+            options.signal?.throwIfAborted();
             // Process Antigravity quota
             if (antigravityResponse.models === undefined) {
                 quotaResult = {

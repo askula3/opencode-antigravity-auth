@@ -1,19 +1,19 @@
 import type { HeaderStyle } from "../constants.js";
 /**
- * Files/directories that should be gitignored in the config directory.
+ * Files/directories that should be gitignored in the plugin data directory.
  * These contain sensitive data or machine-specific state.
  */
 export declare const GITIGNORE_ENTRIES: string[];
 /**
- * Ensures a .gitignore file exists in the config directory with entries
+ * Ensures a .gitignore file exists in the plugin data directory with entries
  * for sensitive files. Creates the file if missing, or appends missing
  * entries if it already exists.
  */
-export declare function ensureGitignore(configDir: string): Promise<void>;
+export declare function ensureGitignore(directory: string): Promise<void>;
 /**
  * Synchronous version of ensureGitignore for use in sync code paths.
  */
-export declare function ensureGitignoreSync(configDir: string): void;
+export declare function ensureGitignoreSync(directory: string): void;
 export type ModelFamily = "claude" | "gemini";
 export type { HeaderStyle };
 export interface RateLimitState {
@@ -118,19 +118,7 @@ export interface AccountStorageV4 {
         gemini?: number;
     };
 }
-/**
- * Gets the config directory path, with the following precedence:
- * 1. OPENCODE_CONFIG_DIR env var (if set)
- * 2. ~/.config/opencode (all platforms, including Windows)
- *
- * On Windows, also checks for legacy %APPDATA%\opencode path for migration.
- */
-declare function getConfigDir(): string;
 export declare function getStoragePath(): string;
-/**
- * Gets the config directory path. Exported for use by other modules.
- */
-export { getConfigDir };
 export declare function deduplicateAccountsByEmail<T extends {
     email?: string;
     lastUsed?: number;
