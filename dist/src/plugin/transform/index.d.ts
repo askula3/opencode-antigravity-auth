@@ -12,4 +12,5 @@ export { isGeminiModel, isGeminiThinkingLevelModel, isGemini3Model, isGemini25Mo
 export type { GeminiTransformOptions, GeminiTransformResult, ImageConfig } from "./gemini.js";
 export { sanitizeCrossModelPayload, sanitizeCrossModelPayloadInPlace, getModelFamily as getCrossModelFamily, stripGeminiThinkingMetadata, stripClaudeThinkingFields, } from "./cross-model-sanitizer.js";
 export type { SanitizerOptions } from "./cross-model-sanitizer.js";
+export { OPENCODE_SIGNATURE_NEEDLE, OPENCODE_SIGNATURE_REPLACEMENT, sanitizeOpenCodePromptSignatureText, sanitizeOpenCodePromptSignatureInPlace, } from "./prompt-signature.js";
 //# sourceMappingURL=index.d.ts.map

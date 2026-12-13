@@ -69,3 +69,11 @@ export {
   stripClaudeThinkingFields,
 } from "./cross-model-sanitizer";
 export type { SanitizerOptions } from "./cross-model-sanitizer";
+
+// OpenCode Code Mode prompt signature neutralization
+export {
+  OPENCODE_SIGNATURE_NEEDLE,
+  OPENCODE_SIGNATURE_REPLACEMENT,
+  sanitizeOpenCodePromptSignatureText,
+  sanitizeOpenCodePromptSignatureInPlace,
+} from "./prompt-signature";

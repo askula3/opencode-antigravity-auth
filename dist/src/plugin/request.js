@@ -10,6 +10,7 @@ import { cleanJSONSchemaForAntigravity, DEFAULT_THINKING_BUDGET, deepFilterThink
 import { CLAUDE_TOOL_SYSTEM_INSTRUCTION, CLAUDE_DESCRIPTION_PROMPT, ANTIGRAVITY_SYSTEM_INSTRUCTION, } from "../constants.js";
 import { analyzeConversationState, closeToolLoopForThinking, needsThinkingRecovery, } from "./thinking-recovery.js";
 import { sanitizeCrossModelPayloadInPlace } from "./transform/cross-model-sanitizer.js";
+import { sanitizeOpenCodePromptSignatureInPlace } from "./transform/prompt-signature.js";
 import { isGemini3Model, isGeminiThinkingLevelModel, isImageGenerationModel, buildImageGenerationConfig, applyGeminiTransforms } from "./transform/index.js";
 import { resolveModelWithTier, resolveModelWithVariant, resolveModelForHeaderStyle, isClaudeModel, isClaudeThinkingModel, CLAUDE_THINKING_MAX_OUTPUT_TOKENS, } from "./transform/index.js";
 import { detectErrorType } from "./recovery.js";
@@ -645,6 +646,8 @@ export function prepareAntigravityRequest(input, init, accessToken, projectId, e
                         // Step 3: Apply tool pairing fixes (ID assignment, response matching, orphan recovery)
                         applyToolPairingFixes(req, true);
                     }
+                    // Sanitize after Claude transformations so any injected cached thinking text is also covered
+                    sanitizeOpenCodePromptSignatureInPlace(req);
                 }
                 if (isClaudeThinking && keepThinkingEnabled && sessionId) {
                     const hasToolUse = requestObjects.some((req) => (Array.isArray(req.contents) && hasToolUseInContents(req.contents)) ||
@@ -1120,6 +1123,7 @@ export function prepareAntigravityRequest(input, init, accessToken, projectId, e
                 }
                 stripInjectedDebugFromRequestPayload(requestPayload);
                 sanitizeRequestPayloadForAntigravity(requestPayload);
+                sanitizeOpenCodePromptSignatureInPlace(requestPayload);
                 const effectiveProjectId = projectId?.trim() || (headerStyle === "antigravity" ? generateSyntheticProjectId() : "");
                 resolvedProjectId = effectiveProjectId;
                 // Inject Antigravity system instruction with role "user" (CLIProxyAPI v6.6.89 compatibility)

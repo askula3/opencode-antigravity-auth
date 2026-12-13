@@ -11,4 +11,6 @@ export { isClaudeModel, isClaudeThinkingModel, configureClaudeToolConfig, buildC
 export { isGeminiModel, isGeminiThinkingLevelModel, isGemini3Model, isGemini25Model, isImageGenerationModel, buildGemini3ThinkingConfig, buildGemini25ThinkingConfig, buildImageGenerationConfig, normalizeGeminiTools, applyGeminiTransforms, } from "./gemini.js";
 // Cross-model sanitization
 export { sanitizeCrossModelPayload, sanitizeCrossModelPayloadInPlace, getModelFamily as getCrossModelFamily, stripGeminiThinkingMetadata, stripClaudeThinkingFields, } from "./cross-model-sanitizer.js";
+// OpenCode Code Mode prompt signature neutralization
+export { OPENCODE_SIGNATURE_NEEDLE, OPENCODE_SIGNATURE_REPLACEMENT, sanitizeOpenCodePromptSignatureText, sanitizeOpenCodePromptSignatureInPlace, } from "./prompt-signature.js";
 //# sourceMappingURL=index.js.map
